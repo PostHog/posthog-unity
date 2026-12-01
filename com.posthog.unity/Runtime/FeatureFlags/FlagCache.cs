@@ -165,8 +165,12 @@ namespace PostHogUnity
 
             lock (_lock)
             {
-                // If quota limited, clear all flags
-                if (response.QuotaLimited != null && response.QuotaLimited.Count > 0)
+                // quotaLimited lists every resource whose quota is spent. Only
+                // feature_flags means the response carries no flag evaluations.
+                if (
+                    response.QuotaLimited != null
+                    && response.QuotaLimited.Contains("feature_flags")
+                )
                 {
                     PostHogLogger.Warning("Feature flags quota limited, clearing cache");
                     _featureFlags.Clear();
