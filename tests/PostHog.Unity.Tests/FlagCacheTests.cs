@@ -287,6 +287,24 @@ namespace PostHogUnity.Tests
             }
 
             [Fact]
+            public void QuotaLimitedOnOtherResources_KeepsFlags()
+            {
+                var storage = new InMemoryStorageProvider();
+                var cache = new FlagCache(storage);
+
+                cache.Update(
+                    new FeatureFlagsResponse
+                    {
+                        FeatureFlags = new Dictionary<string, object> { ["v3"] = true },
+                        QuotaLimited = new List<string> { "recordings" },
+                    }
+                );
+
+                Assert.True(cache.IsLoaded);
+                Assert.Equal(true, cache.GetFlag("v3"));
+            }
+
+            [Fact]
             public void QuotaLimited_ClearsFlagsAndPayloadsFromMemoryAndDisk()
             {
                 var storage = new InMemoryStorageProvider();

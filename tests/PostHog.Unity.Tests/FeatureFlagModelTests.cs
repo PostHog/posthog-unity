@@ -426,13 +426,13 @@ namespace PostHogUnity.Tests
                 [Fact]
                 public void WithQuotaLimited_ParsesList()
                 {
-                    var quotaList = new List<object> { "flag1", "flag2" };
+                    var quotaList = new List<object> { "feature_flags", "recordings" };
                     var dict = new Dictionary<string, object> { ["quotaLimited"] = quotaList };
 
                     var result = FeatureFlagsResponse.FromDictionary(dict);
 
                     Assert.NotNull(result.QuotaLimited);
-                    Assert.Equal(new[] { "flag1", "flag2" }, result.QuotaLimited);
+                    Assert.Equal(new[] { "feature_flags", "recordings" }, result.QuotaLimited);
                 }
 
                 [Fact]

@@ -35,7 +35,7 @@ namespace PostHogUnity
         public Dictionary<string, FeatureFlag> Flags { get; set; }
 
         /// <summary>
-        /// List of flag keys that are quota limited.
+        /// Resources whose quota is spent, such as "feature_flags" or "recordings".
         /// </summary>
         public List<string> QuotaLimited { get; set; }
 
