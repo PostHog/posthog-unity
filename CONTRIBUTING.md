@@ -10,7 +10,8 @@ This repo requires all commits to be signed. To configure commit signing, see th
 
 ### Prerequisites
 
-- [.NET SDK 8.0+](https://dotnet.microsoft.com/download)
+- [.NET SDK 9.0+](https://dotnet.microsoft.com/download) for building and testing
+- [.NET SDK 10.0+](https://dotnet.microsoft.com/download) for formatting (`bin/fmt`); the pinned CSharpier version requires it
 - Unity 2021.3 LTS or later (for testing in-editor)
 - Git
 

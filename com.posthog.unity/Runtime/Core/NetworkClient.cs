@@ -41,11 +41,9 @@ namespace PostHogUnity
         }
 
         public NetworkClient(PostHogConfig config)
-            : this(
-                config,
-                CreateFeatureFlagsRequest,
-                failedAttempt => new WaitForSeconds(GetFeatureFlagsRetryDelaySeconds(failedAttempt))
-            ) { }
+            : this(config, CreateFeatureFlagsRequest, failedAttempt => new WaitForSeconds(
+                GetFeatureFlagsRetryDelaySeconds(failedAttempt)
+            )) { }
 
         internal NetworkClient(
             PostHogConfig config,

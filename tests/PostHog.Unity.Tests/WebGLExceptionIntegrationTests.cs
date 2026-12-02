@@ -57,11 +57,10 @@ namespace PostHogUnity.Tests
                     + "If the rewrite renamed this private method, update the reflection lookup above to match."
             );
 
-        static readonly FieldInfo CallbackField =
-            typeof(WebGLExceptionIntegration).GetField(
-                CallbackFieldName,
-                BindingFlags.Instance | BindingFlags.NonPublic
-            )
+        static readonly FieldInfo CallbackField = typeof(WebGLExceptionIntegration).GetField(
+            CallbackFieldName,
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )
             ?? throw new InvalidOperationException(
                 $"Could not find {CallbackFieldName} on {typeof(WebGLExceptionIntegration).FullName}. "
                     + "If the rewrite renamed this field, update the reflection lookup above to match."
@@ -134,14 +133,11 @@ namespace PostHogUnity.Tests
                 var integration = new WebGLExceptionIntegration();
                 string capturedCondition = null;
                 string capturedStack = null;
-                SetCallback(
-                    integration,
-                    (c, s) =>
-                    {
-                        capturedCondition = c;
-                        capturedStack = s;
-                    }
-                );
+                SetCallback(integration, (c, s) =>
+                {
+                    capturedCondition = c;
+                    capturedStack = s;
+                });
 
                 RaiseLogMessage(integration, "NullReferenceException", "stack", LogType.Exception);
 
@@ -192,9 +188,8 @@ namespace PostHogUnity.Tests
                 using var scope = new UnityHandlerScope(new NullLogHandler());
 
                 var integration = new WebGLExceptionIntegration();
-                SetCallback(
-                    integration,
-                    (_, __) => throw new ApplicationException("callback failed")
+                SetCallback(integration, (_, __) =>
+                    throw new ApplicationException("callback failed")
                 );
 
                 var thrown = Record.Exception(() =>

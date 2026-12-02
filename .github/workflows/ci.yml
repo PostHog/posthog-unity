@@ -17,6 +17,8 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
   DOTNET_NOLOGO: true
   DOTNET_VERSION: 9.0.102
+  # CSharpier 1.4+ only ships net10.0+ builds.
+  FORMAT_DOTNET_VERSION: 10.0.201
 
 permissions:
   contents: read
@@ -67,7 +69,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
+          dotnet-version: ${{ env.FORMAT_DOTNET_VERSION }}
 
       - name: Check Formatting
         run: ./bin/fmt --check

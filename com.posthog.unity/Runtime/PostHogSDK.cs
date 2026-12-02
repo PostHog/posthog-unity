@@ -253,10 +253,8 @@ namespace PostHogUnity
                 return;
             }
 
-            _exceptionManager = new ExceptionManager(
-                _config,
-                CaptureInternal,
-                () => _identityManager.DistinctId
+            _exceptionManager = new ExceptionManager(_config, CaptureInternal, () =>
+                _identityManager.DistinctId
             );
             _exceptionManager.Start();
         }

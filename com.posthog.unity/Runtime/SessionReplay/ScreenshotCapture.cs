@@ -99,25 +99,20 @@ namespace PostHogUnity.SessionReplay
                 // APIs whose texture UV coordinates start at the top. Correct it during the blit.
                 Graphics.Blit(_fullRT, _scaledRT, _blitScale, _blitOffset);
 
-                AsyncGPUReadback.Request(
-                    _scaledRT,
-                    0,
-                    TextureFormat.RGBA32,
-                    request =>
-                    {
-                        OnReadbackComplete(
-                            request,
-                            generation,
-                            scaledWidth,
-                            scaledHeight,
-                            screenWidth,
-                            screenHeight,
-                            timestamp,
-                            quality,
-                            onComplete
-                        );
-                    }
-                );
+                AsyncGPUReadback.Request(_scaledRT, 0, TextureFormat.RGBA32, request =>
+                {
+                    OnReadbackComplete(
+                        request,
+                        generation,
+                        scaledWidth,
+                        scaledHeight,
+                        screenWidth,
+                        screenHeight,
+                        timestamp,
+                        quality,
+                        onComplete
+                    );
+                });
             }
             catch (Exception ex)
             {
@@ -291,16 +286,12 @@ namespace PostHogUnity.SessionReplay
         {
             const string prefix = "data:image/jpeg;base64,";
             int base64Length = (jpegBytes.Length + 2) / 3 * 4;
-            return string.Create(
-                prefix.Length + base64Length,
-                jpegBytes,
-                (chars, bytes) =>
-                {
-                    prefix.AsSpan().CopyTo(chars);
-                    if (!Convert.TryToBase64Chars(bytes, chars.Slice(prefix.Length), out _))
-                        throw new InvalidOperationException("Base64 buffer size mismatch");
-                }
-            );
+            return string.Create(prefix.Length + base64Length, jpegBytes, (chars, bytes) =>
+            {
+                prefix.AsSpan().CopyTo(chars);
+                if (!Convert.TryToBase64Chars(bytes, chars.Slice(prefix.Length), out _))
+                    throw new InvalidOperationException("Base64 buffer size mismatch");
+            });
         }
 
         /// <summary>
