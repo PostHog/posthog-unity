@@ -100,10 +100,9 @@ namespace PostHogUnity
                         {
                             lock (_lock)
                             {
-                                _featureFlags =
-                                    response.FeatureFlags ?? new Dictionary<string, object>();
-                                _featureFlagPayloads =
-                                    response.FeatureFlagPayloads
+                                _featureFlags = response.FeatureFlags
+                                    ?? new Dictionary<string, object>();
+                                _featureFlagPayloads = response.FeatureFlagPayloads
                                     ?? new Dictionary<string, object>();
                                 _flagsV4 = response.Flags ?? new Dictionary<string, FeatureFlag>();
                                 _requestId = response.RequestId;

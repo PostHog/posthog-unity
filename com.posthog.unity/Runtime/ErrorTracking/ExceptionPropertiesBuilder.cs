@@ -26,8 +26,8 @@ namespace PostHogUnity.ErrorTracking
             bool handled = false
         )
         {
-            properties["$exception_type"] =
-                exception.GetType().FullName ?? exception.GetType().Name;
+            properties["$exception_type"] = exception.GetType().FullName
+                ?? exception.GetType().Name;
             properties["$exception_message"] = exception.Message;
             properties["$exception_level"] = "error";
             properties["$exception_source"] = "unity_sdk";

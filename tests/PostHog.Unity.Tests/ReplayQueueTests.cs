@@ -365,13 +365,11 @@ namespace PostHogUnity.Tests
 
             Assert.Equal(replacements, GetQueuedEvents(harness.Queue));
             Assert.All(replacements, evt => Assert.DoesNotContain(evt, originals));
-            Assert.All(
-                replacements,
-                evt =>
-                    Assert.Equal(
-                        JsonSerializer.Serialize(payload.ToDictionary("test-api-key")),
-                        JsonSerializer.Serialize(evt.ToDictionary("test-api-key"))
-                    )
+            Assert.All(replacements, evt =>
+                Assert.Equal(
+                    JsonSerializer.Serialize(payload.ToDictionary("test-api-key")),
+                    JsonSerializer.Serialize(evt.ToDictionary("test-api-key"))
+                )
             );
             harness.Now = harness.Now.AddSeconds(5);
             harness.Results.Enqueue((true, 200));

@@ -281,15 +281,11 @@ namespace PostHogUnity.SessionReplay
 
                     var success = false;
                     var statusCode = 0;
-                    yield return _sendBatch(
-                        batch,
-                        prepareInline,
-                        (result, code) =>
-                        {
-                            success = result;
-                            statusCode = code;
-                        }
-                    );
+                    yield return _sendBatch(batch, prepareInline, (result, code) =>
+                    {
+                        success = result;
+                        statusCode = code;
+                    });
 
                     if (success)
                     {

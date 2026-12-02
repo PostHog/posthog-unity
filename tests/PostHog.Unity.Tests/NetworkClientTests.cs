@@ -130,19 +130,12 @@ namespace PostHogUnity.Tests
                 var completions = 0;
 
                 RunCoroutine(
-                    client.FetchFeatureFlags(
-                        "user-1",
-                        null,
-                        null,
-                        null,
-                        null,
-                        (json, status) =>
-                        {
-                            completions++;
-                            response = json;
-                            statusCode = status;
-                        }
-                    )
+                    client.FetchFeatureFlags("user-1", null, null, null, null, (json, status) =>
+                    {
+                        completions++;
+                        response = json;
+                        statusCode = status;
+                    })
                 );
 
                 Assert.Equal(3, sentRequests.Count);
@@ -177,19 +170,12 @@ namespace PostHogUnity.Tests
                 var completions = 0;
 
                 RunCoroutine(
-                    client.FetchFeatureFlags(
-                        "user-1",
-                        null,
-                        null,
-                        null,
-                        null,
-                        (json, status) =>
-                        {
-                            completions++;
-                            response = json;
-                            statusCode = status;
-                        }
-                    )
+                    client.FetchFeatureFlags("user-1", null, null, null, null, (json, status) =>
+                    {
+                        completions++;
+                        response = json;
+                        statusCode = status;
+                    })
                 );
 
                 Assert.Equal(2, sentRequests.Count);
@@ -217,19 +203,12 @@ namespace PostHogUnity.Tests
                 var completions = 0;
 
                 RunCoroutine(
-                    client.FetchFeatureFlags(
-                        "user-1",
-                        null,
-                        null,
-                        null,
-                        null,
-                        (json, status) =>
-                        {
-                            completions++;
-                            response = json;
-                            statusCode = status;
-                        }
-                    )
+                    client.FetchFeatureFlags("user-1", null, null, null, null, (json, status) =>
+                    {
+                        completions++;
+                        response = json;
+                        statusCode = status;
+                    })
                 );
 
                 Assert.Equal(3, sentRequests.Count);
@@ -265,19 +244,12 @@ namespace PostHogUnity.Tests
                 var completions = 0;
 
                 RunCoroutine(
-                    client.FetchFeatureFlags(
-                        "user-1",
-                        null,
-                        null,
-                        null,
-                        null,
-                        (json, status) =>
-                        {
-                            completions++;
-                            response = json;
-                            statusCode = status;
-                        }
-                    )
+                    client.FetchFeatureFlags("user-1", null, null, null, null, (json, status) =>
+                    {
+                        completions++;
+                        response = json;
+                        statusCode = status;
+                    })
                 );
 
                 Assert.Equal(maxRetries + 1, sentRequests.Count);
@@ -308,19 +280,12 @@ namespace PostHogUnity.Tests
                 var completions = 0;
 
                 RunCoroutine(
-                    client.FetchFeatureFlags(
-                        "user",
-                        null,
-                        null,
-                        null,
-                        null,
-                        (json, status) =>
-                        {
-                            completions++;
-                            Assert.Null(json);
-                            Assert.Equal(responseCode, status);
-                        }
-                    )
+                    client.FetchFeatureFlags("user", null, null, null, null, (json, status) =>
+                    {
+                        completions++;
+                        Assert.Null(json);
+                        Assert.Equal(responseCode, status);
+                    })
                 );
 
                 Assert.Equal(1, completions);

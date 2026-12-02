@@ -325,14 +325,11 @@ namespace PostHogUnity
                     var success = false;
                     var statusCode = 0;
 
-                    yield return _sendBatch(
-                        payload,
-                        (result, code) =>
-                        {
-                            success = result;
-                            statusCode = code;
-                        }
-                    );
+                    yield return _sendBatch(payload, (result, code) =>
+                    {
+                        success = result;
+                        statusCode = code;
+                    });
 
                     if (success)
                     {

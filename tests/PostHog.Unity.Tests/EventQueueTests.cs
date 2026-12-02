@@ -175,9 +175,8 @@ namespace PostHogUnity.Tests
             Assert.NotEqual(ids[0], ids[1]);
             Assert.DoesNotContain("shared-payload-uuid", ids);
             Assert.All(ids, id => Assert.Equal('7', id.Split('-')[2][0]));
-            Assert.All(
-                ids,
-                id => Assert.Equal("shared-payload-uuid", ReadUuid(harness.Storage.LoadEvent(id)))
+            Assert.All(ids, id =>
+                Assert.Equal("shared-payload-uuid", ReadUuid(harness.Storage.LoadEvent(id)))
             );
         }
 
@@ -265,9 +264,8 @@ namespace PostHogUnity.Tests
             RunCoroutine(harness.Queue.FlushCoroutine());
 
             Assert.Equal(delays.Length + 1, harness.Attempts.Count);
-            Assert.All(
-                harness.Attempts,
-                batch => Assert.Equal("retained", Assert.Single(batch).Event)
+            Assert.All(harness.Attempts, batch =>
+                Assert.Equal("retained", Assert.Single(batch).Event)
             );
             Assert.Empty(harness.Storage.GetEventIds());
 
@@ -391,9 +389,8 @@ namespace PostHogUnity.Tests
 
             Assert.Equal(replacementIds, harness.Storage.GetEventIds());
             Assert.All(replacementIds, id => Assert.DoesNotContain(id, originalIds));
-            Assert.All(
-                harness.Attempts.SelectMany(batch => batch),
-                evt => Assert.Equal(payload.Uuid, evt.Uuid)
+            Assert.All(harness.Attempts.SelectMany(batch => batch), evt =>
+                Assert.Equal(payload.Uuid, evt.Uuid)
             );
             harness.Now = harness.Now.AddSeconds(5);
             harness.Results.Enqueue((true, 200));
