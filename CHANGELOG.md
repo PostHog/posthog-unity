@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.2
+
+### Patch Changes
+
+- 746f2a9: Fix the release workflow so pending changesets are applied and released. Releases after 1.1.1 finished without bumping the version, so the fixes in this release were not published until now.
+- d90917a: Preserve analytics and session replay events across transient ingestion failures, safely handle oversized payloads, and prevent in-flight queue replacements from being acknowledged as sent. Drop analytics events that fail serialization without throwing or evicting existing queued events.
+- db001d8: Treat failed feature flag evaluations as missing values, honor caller defaults, and report evaluation failures without exposing placeholder values or payloads. Preserve successful cached flags on response-wide evaluation errors while replacing them on complete nonerrored refreshes.
+- db68d46: Fix upside-down session replay screenshots on graphics APIs whose texture UV coordinates start at the bottom, such as OpenGL ES, by avoiding an unnecessary vertical flip. Readbacks on top-origin APIs such as Metal, Vulkan, and Direct3D remain corrected, with the required flip now performed on the GPU during the downscale blit instead of per-pixel on the CPU.
+- 1b2eda7: Only clear cached feature flags when a `/flags` response's `quotaLimited` list contains `feature_flags`. The list names every resource whose quota is spent, so a response limited only on `recordings` used to wipe all flags.
+- 9c335e7: Reduce session replay frame hitches by encoding screenshots to JPEG and base64 on a worker thread, and by serializing and gzipping replay batches on a worker thread instead of the main thread.
+- 367c1da: Test the release workflow with a GitHub App token limited to `contents: write`, a checkout that doesn't keep credentials, and a tag push that passes the token only to that step. The SDK itself doesn't change.
+- c800274: Serialize numeric NaN and infinities as JSON null so queued analytics events retain neighboring properties and array positions and can flush safely.
+
 ## 1.1.1
 
 ### Patch Changes
