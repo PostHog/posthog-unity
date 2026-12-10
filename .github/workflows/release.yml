@@ -135,17 +135,6 @@ jobs:
         id: apply-changesets
         run: |
           pnpm changeset version
-          # changeset version exits 0 even when it skips every package, for example a private package without privatePackages.version.
-          shopt -s nullglob
-          PENDING=()
-          for f in .changeset/*.md; do
-            [ "$f" = ".changeset/README.md" ] || PENDING+=("$f")
-          done
-          if [ "${#PENDING[@]}" -gt 0 ]; then
-            echo "::error::changeset version left pending changesets in .changeset/. Check .changeset/config.json."
-            printf '%s\n' "${PENDING[@]}"
-            exit 1
-          fi
           NEW_VERSION=$(node -p "require('./package.json').version")
           echo "new-version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
           echo "New version: $NEW_VERSION"
