@@ -96,7 +96,7 @@ namespace PostHogUnity
                     sb.Append(
                         double.IsNaN(d) || double.IsInfinity(d)
                             ? "null"
-                            : d.ToString(CultureInfo.InvariantCulture)
+                            : d.ToString("R", CultureInfo.InvariantCulture)
                     );
                     break;
                 case decimal dec:
@@ -438,6 +438,17 @@ namespace PostHogUnity
                     )
                 )
                     return l;
+
+                // Beyond the range of a long.
+                if (
+                    double.TryParse(
+                        numStr,
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double d
+                    )
+                )
+                    return d;
             }
 
             return null;

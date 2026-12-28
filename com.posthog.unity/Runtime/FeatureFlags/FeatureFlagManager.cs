@@ -22,6 +22,7 @@ namespace PostHogUnity
 
         readonly object _loadingLock = new();
         bool _isLoading;
+        bool _loggedUntypedFlags;
         long _cacheGeneration;
         long? _queuedReloadGeneration;
         List<Action> _pendingCallbacks;
@@ -159,6 +160,13 @@ namespace PostHogUnity
                     if (dict != null)
                     {
                         var response = FeatureFlagsResponse.FromDictionary(dict);
+                        if (response.HasUntypedFlags && !_loggedUntypedFlags)
+                        {
+                            _loggedUntypedFlags = true;
+                            PostHogLogger.Debug(
+                                "The server does not serve /flags?v=4, reading the older flag records"
+                            );
+                        }
                         lock (_loadingLock)
                         {
                             // Invalidation must also exclude late writes to persistent cache.
@@ -166,7 +174,9 @@ namespace PostHogUnity
                             {
                                 _flagCache.Update(response);
 
-                                var flagCount = response.FeatureFlags?.Count ?? 0;
+                                var flagCount = response.Flags?.Count
+                                    ?? response.FeatureFlags?.Count
+                                    ?? 0;
                                 PostHogLogger.Debug(
                                     $"Loaded {flagCount} feature flags from server"
                                 );

@@ -8,8 +8,13 @@ namespace PostHogUnity
     class FeatureFlagsResponse
     {
         /// <summary>
-        /// Current schema version for cached flags.
-        /// This corresponds to the API version used in the /flags endpoint (v=2).
+        /// Version of the /flags response that the SDK requests.
+        /// </summary>
+        internal const int ApiVersion = 4;
+
+        /// <summary>
+        /// Current schema version for cached flags. Records read from a v=4 response keep the
+        /// members of this version, so an older SDK version can still read the cache.
         /// </summary>
         internal const int CurrentVersion = 2;
 
@@ -33,6 +38,11 @@ namespace PostHogUnity
         /// Feature flags in v4 format with metadata (key -> FeatureFlag).
         /// </summary>
         public Dictionary<string, FeatureFlag> Flags { get; set; }
+
+        /// <summary>
+        /// Whether a flag came without a typed value, as from a server that does not serve v=4.
+        /// </summary>
+        public bool HasUntypedFlags { get; private set; }
 
         /// <summary>
         /// Resources whose quota is spent, such as "feature_flags" or "recordings".
@@ -90,6 +100,7 @@ namespace PostHogUnity
             )
             {
                 response.FeatureFlags = flagsDict;
+                response.HasUntypedFlags = flagsDict.Count > 0;
             }
 
             if (
@@ -110,7 +121,11 @@ namespace PostHogUnity
                 {
                     if (kvp.Value is Dictionary<string, object> flagDict)
                     {
-                        response.Flags[kvp.Key] = FeatureFlag.FromDictionary(flagDict);
+                        var isTyped = FlagRecordReader.IsTyped(flagDict);
+                        response.HasUntypedFlags |= !isTyped;
+                        response.Flags[kvp.Key] = isTyped
+                            ? FlagRecordReader.Read(kvp.Key, flagDict)
+                            : FeatureFlag.FromDictionary(flagDict);
                     }
                 }
             }

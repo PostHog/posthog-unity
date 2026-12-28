@@ -23,6 +23,16 @@ namespace PostHogUnity
         public string Variant { get; set; }
 
         /// <summary>
+        /// Whether the record carried a typed value, which can be null.
+        /// </summary>
+        public bool IsTyped { get; set; }
+
+        /// <summary>
+        /// The typed value: bool, string, long, double, dictionary or null.
+        /// </summary>
+        public object TypedValue { get; set; }
+
+        /// <summary>
         /// Metadata about the flag.
         /// </summary>
         public FeatureFlagMetadata Metadata { get; set; }
@@ -102,6 +112,12 @@ namespace PostHogUnity
                 dict["failed"] = true;
             }
 
+            // Stored beside "enabled" and "variant", which older SDK versions read.
+            if (IsTyped)
+            {
+                dict["value"] = TypedValue;
+            }
+
             if (Enabled.HasValue)
             {
                 dict["enabled"] = Enabled.Value;
@@ -145,6 +161,15 @@ namespace PostHogUnity
         /// The payload attached to this flag.
         /// </summary>
         public object Payload { get; set; }
+
+        // Only a typed record carries the members below.
+        public string Description { get; set; }
+        public bool? HasExperiment { get; set; }
+        public long? ConfigVersion { get; set; }
+        public string RuleType { get; set; }
+        public string RuleId { get; set; }
+        public string VariantKey { get; set; }
+        public bool? ForcedVariant { get; set; }
 
         /// <summary>
         /// Parses metadata from a JSON dictionary.
@@ -203,12 +228,24 @@ namespace PostHogUnity
         {
             var dict = new Dictionary<string, object> { ["id"] = Id, ["version"] = Version };
 
-            if (Payload != null)
-            {
-                dict["payload"] = Payload;
-            }
+            AddIfPresent(dict, "payload", Payload);
+            AddIfPresent(dict, "description", Description);
+            AddIfPresent(dict, "has_experiment", HasExperiment);
+            AddIfPresent(dict, "config_version", ConfigVersion);
+            AddIfPresent(dict, "rule_type", RuleType);
+            AddIfPresent(dict, "rule_id", RuleId);
+            AddIfPresent(dict, "variant_key", VariantKey);
+            AddIfPresent(dict, "forced_variant", ForcedVariant);
 
             return dict;
+        }
+
+        static void AddIfPresent(Dictionary<string, object> dict, string name, object value)
+        {
+            if (value != null)
+            {
+                dict[name] = value;
+            }
         }
     }
 
@@ -221,6 +258,10 @@ namespace PostHogUnity
         /// A human-readable description of why the flag has this value.
         /// </summary>
         public string Description { get; set; }
+
+        // Only a typed record carries the members below.
+        public string Code { get; set; }
+        public long? ConditionIndex { get; set; }
 
         /// <summary>
         /// Parses reason from a JSON dictionary.
@@ -245,7 +286,19 @@ namespace PostHogUnity
         /// </summary>
         public Dictionary<string, object> ToDictionary()
         {
-            return new Dictionary<string, object> { ["description"] = Description };
+            var dict = new Dictionary<string, object> { ["description"] = Description };
+
+            if (Code != null)
+            {
+                dict["code"] = Code;
+            }
+
+            if (ConditionIndex.HasValue)
+            {
+                dict["condition_index"] = ConditionIndex.Value;
+            }
+
+            return dict;
         }
     }
 }

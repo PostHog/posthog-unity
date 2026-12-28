@@ -283,7 +283,7 @@ namespace PostHogUnity
         )
         {
             var normalizedHost = host.TrimEnd('/');
-            var url = $"{normalizedHost}/flags/?v={FeatureFlagsResponse.CurrentVersion}";
+            var url = $"{normalizedHost}/flags/?v={FeatureFlagsResponse.ApiVersion}";
 
             var body = new Dictionary<string, object>
             {

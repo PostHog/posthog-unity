@@ -24,6 +24,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <ItemGroup>
         <!-- Unity stub assemblies for compilation -->
         <PackageReference Include="Unity3D.SDK" Version="2021.1.14.1" />
     </ItemGroup>
