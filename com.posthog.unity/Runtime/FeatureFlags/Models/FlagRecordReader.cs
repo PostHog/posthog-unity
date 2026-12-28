@@ -35,8 +35,8 @@ namespace PostHogUnity
         static FeatureFlag ReadRecord(Dictionary<string, object> record)
         {
             // The flag key is the record's map key. A string "key" that differs is ignored.
-            Text(record, "key");
-            var failed = Bool(record, "failed") ?? false;
+            Field<string>(record, "key");
+            var failed = Field<bool?>(record, "failed") ?? false;
             var value = record["value"];
             if (
                 value is List<object>
@@ -51,10 +51,14 @@ namespace PostHogUnity
                 IsTyped = true,
                 TypedValue = value,
                 Failed = failed,
-                Enabled = value != null && !(value is false),
+                Enabled = value is not (null or false),
                 Variant = value as string,
-                Metadata = ReadMetadata(Object(record, "metadata"), value, failed),
-                Reason = ReadReason(Object(record, "reason")),
+                Metadata = ReadMetadata(
+                    Field<Dictionary<string, object>>(record, "metadata"),
+                    value,
+                    failed
+                ),
+                Reason = ReadReason(Field<Dictionary<string, object>>(record, "reason")),
             };
         }
 
@@ -65,29 +69,25 @@ namespace PostHogUnity
         )
         {
             // A number or object value is its own payload, and one sent beside it is ignored.
-            var isPayload = value != null && !(value is bool) && !(value is string);
+            var ownPayload = value is null or bool or string
+                ? null
+                : JsonSerializer.Serialize(value);
             if (metadata == null)
-                return isPayload
-                    ? new FeatureFlagMetadata { Payload = JsonSerializer.Serialize(value) }
-                    : null;
+                return ownPayload == null ? null : new FeatureFlagMetadata { Payload = ownPayload };
 
             Integer(metadata, "experiment_id");
-            metadata.TryGetValue("payload", out var sentPayload);
             return new FeatureFlagMetadata
             {
                 Id = (int)(Integer(metadata, "id") ?? 0),
                 Version = (int)(Integer(metadata, "version") ?? 0),
-                Payload =
-                    failed ? null
-                    : isPayload ? JsonSerializer.Serialize(value)
-                    : sentPayload,
-                Description = Text(metadata, "description"),
-                HasExperiment = Bool(metadata, "has_experiment"),
+                Payload = failed ? null : ownPayload ?? Field<object>(metadata, "payload"),
+                Description = Field<string>(metadata, "description"),
+                HasExperiment = Field<bool?>(metadata, "has_experiment"),
                 ConfigVersion = Integer(metadata, "config_version"),
-                RuleType = Text(metadata, "rule_type"),
-                RuleId = Text(metadata, "rule_id"),
-                VariantKey = Text(metadata, "variant_key"),
-                ForcedVariant = Bool(metadata, "forced_variant"),
+                RuleType = Field<string>(metadata, "rule_type"),
+                RuleId = Field<string>(metadata, "rule_id"),
+                VariantKey = Field<string>(metadata, "variant_key"),
+                ForcedVariant = Field<bool?>(metadata, "forced_variant"),
             };
         }
 
@@ -96,38 +96,14 @@ namespace PostHogUnity
                 ? null
                 : new FeatureFlagReason
                 {
-                    Code = Text(reason, "code"),
+                    Code = Field<string>(reason, "code"),
                     ConditionIndex = Integer(reason, "condition_index"),
-                    Description = Text(reason, "description"),
+                    Description = Field<string>(reason, "description"),
                 };
-
-        static string Text(Dictionary<string, object> dict, string name) =>
-            Field(dict, name) switch
-            {
-                null => null,
-                string text => text,
-                _ => throw WrongType(name),
-            };
-
-        static bool? Bool(Dictionary<string, object> dict, string name) =>
-            Field(dict, name) switch
-            {
-                null => null,
-                bool flag => flag,
-                _ => throw WrongType(name),
-            };
-
-        static Dictionary<string, object> Object(Dictionary<string, object> dict, string name) =>
-            Field(dict, name) switch
-            {
-                null => null,
-                Dictionary<string, object> value => value,
-                _ => throw WrongType(name),
-            };
 
         // JSON has one number type, so an integral number such as 2.0 is an integer.
         static long? Integer(Dictionary<string, object> dict, string name) =>
-            Field(dict, name) switch
+            Field<object>(dict, name) switch
             {
                 null => null,
                 long number => number,
@@ -136,8 +112,16 @@ namespace PostHogUnity
             };
 
         // An absent field and a null field mean the same.
-        static object Field(Dictionary<string, object> dict, string name) =>
-            dict.TryGetValue(name, out var value) ? value : null;
+        static T Field<T>(Dictionary<string, object> dict, string name)
+        {
+            dict.TryGetValue(name, out var value);
+            return value switch
+            {
+                null => default,
+                T typed => typed,
+                _ => throw WrongType(name),
+            };
+        }
 
         static FormatException WrongType(string name) => new($"{name} has the wrong type");
     }

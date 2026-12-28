@@ -114,13 +114,18 @@ namespace PostHogUnity
                 response.Flags = new Dictionary<string, FeatureFlag>();
                 foreach (var kvp in v4FlagsDict)
                 {
-                    var isUntyped =
+                    if (
                         kvp.Value is Dictionary<string, object> flagDict
-                        && !flagDict.ContainsKey("value");
-                    response.HasUntypedFlags |= isUntyped;
-                    response.Flags[kvp.Key] = isUntyped
-                        ? FeatureFlag.FromDictionary((Dictionary<string, object>)kvp.Value)
-                        : FlagRecordReader.Read(kvp.Key, kvp.Value);
+                        && !flagDict.ContainsKey("value")
+                    )
+                    {
+                        response.HasUntypedFlags = true;
+                        response.Flags[kvp.Key] = FeatureFlag.FromDictionary(flagDict);
+                    }
+                    else
+                    {
+                        response.Flags[kvp.Key] = FlagRecordReader.Read(kvp.Key, kvp.Value);
+                    }
                 }
             }
 

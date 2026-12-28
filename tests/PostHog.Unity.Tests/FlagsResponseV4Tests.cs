@@ -1,6 +1,6 @@
 using System.Globalization;
-using System.Reflection;
 using System.Security.Cryptography;
+using InMemoryStorageProvider = PostHogUnity.Tests.FlagCacheTests.InMemoryStorageProvider;
 
 namespace PostHogUnity.Tests
 {
@@ -17,43 +17,13 @@ namespace PostHogUnity.Tests
         static IEnumerable<Dictionary<string, object>> Cases(string name) =>
             ((List<object>)Fixture(name)["cases"]).Select(Dict);
 
-        static FlagCache Load(
-            string json,
-            FlagCache cache = null,
-            InMemoryStorageProvider storage = null
-        )
+        static FlagCache Load(string json, FlagCache cache = null)
         {
-            cache ??= new FlagCache(storage ?? new InMemoryStorageProvider());
+            cache ??= new FlagCache(new InMemoryStorageProvider());
             cache.Update(
                 FeatureFlagsResponse.FromDictionary(JsonSerializer.DeserializeDictionary(json))
             );
             return cache;
-        }
-
-        class InMemoryStorageProvider : IStorageProvider
-        {
-            readonly Dictionary<string, string> _states = new();
-
-            public void Initialize(string basePath) { }
-
-            public void SaveEvent(string id, string jsonData) { }
-
-            public string LoadEvent(string id) => null;
-
-            public void DeleteEvent(string id) { }
-
-            public IReadOnlyList<string> GetEventIds() => new List<string>();
-
-            public int GetEventCount() => 0;
-
-            public void Clear() { }
-
-            public void SaveState(string key, string jsonData) => _states[key] = jsonData;
-
-            public string LoadState(string key) =>
-                _states.TryGetValue(key, out var data) ? data : null;
-
-            public void DeleteState(string key) => _states.Remove(key);
         }
 
         public class TheContractFixtures
@@ -79,9 +49,7 @@ namespace PostHogUnity.Tests
             public void ReaderCases(string id)
             {
                 var readers = Fixture("readers.json");
-                var scenario = ((List<object>)readers["cases"])
-                    .Select(Dict)
-                    .Single(c => (string)c["id"] == id);
+                var scenario = Cases("readers.json").Single(c => (string)c["id"] == id);
                 var body = Dict(Dict(readers["templates"])[(string)scenario["template"]]);
                 if (scenario.TryGetValue("remove", out var removed))
                     foreach (string pointer in (List<object>)removed)
@@ -185,7 +153,7 @@ namespace PostHogUnity.Tests
                     "{\"flags\":{\"garden\":{\"value\":"
                         + value
                         + ",\"metadata\":{\"id\":1,\"payload\":\"sent\"}}}}",
-                    storage: storage
+                    new FlagCache(storage)
                 );
                 var reloaded = new FlagCache(storage);
                 reloaded.LoadFromDisk();
@@ -390,9 +358,7 @@ namespace PostHogUnity.Tests
                     + "\"metadata\":{\"id\":5,\"version\":3"
                     + metadata
                     + "}}}}";
-                typeof(FeatureFlagManager)
-                    .GetMethod("OnFetchComplete", BindingFlags.Instance | BindingFlags.NonPublic)
-                    .Invoke(manager, new object[] { json, 200, null, 0L });
+                PostHogSDKTests.TheFeatureFlagGetters.CompleteFetch(manager, json);
                 manager.TrackFlagCalled("garden", manager.GetFlag("garden"));
                 return captured;
             }

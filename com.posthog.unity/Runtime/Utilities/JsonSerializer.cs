@@ -433,41 +433,26 @@ namespace PostHogUnity
             }
 
             string numStr = json.Substring(start, pos - start);
-            if (numStr.Contains(".") || numStr.Contains("e") || numStr.Contains("E"))
-            {
-                if (
-                    double.TryParse(
-                        numStr,
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out double d
-                    )
+            if (
+                long.TryParse(
+                    numStr,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long l
                 )
-                    return d;
-            }
-            else
-            {
-                if (
-                    long.TryParse(
-                        numStr,
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out long l
-                    )
-                )
-                    return l;
+            )
+                return l;
 
-                // Beyond the range of a long.
-                if (
-                    double.TryParse(
-                        numStr,
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out double d
-                    )
+            // A fraction, an exponent or an integer beyond the range of a long.
+            if (
+                double.TryParse(
+                    numStr,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double d
                 )
-                    return d;
-            }
+            )
+                return d;
 
             return null;
         }

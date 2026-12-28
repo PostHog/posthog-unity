@@ -7,7 +7,7 @@ namespace PostHogUnity.Tests
         /// <summary>
         /// In-memory storage provider for testing.
         /// </summary>
-        class InMemoryStorageProvider : IStorageProvider
+        internal class InMemoryStorageProvider : IStorageProvider
         {
             readonly Dictionary<string, string> _events = new();
             readonly Dictionary<string, string> _states = new();
