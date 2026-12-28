@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 
@@ -167,6 +168,11 @@ namespace PostHogUnity.Tests
             [InlineData("0", true, "0")]
             [InlineData("0.1234567890123456", true, "0.1234567890123456")]
             [InlineData("9223372036854775808", true, "9.223372036854776E+18")]
+            [InlineData(
+                "{\"t\":\"\\u0001\\b\\f\\ud83e\\udd94\"}",
+                true,
+                "{\"t\":\"\\u0001\\b\\f\ud83e\udd94\"}"
+            )]
             [InlineData("{\"columns\":[2,null]}", true, "{\"columns\":[2,null]}")]
             public void DerivesValueAndPayload_AlsoAfterRestart(
                 string value,
@@ -236,29 +242,32 @@ namespace PostHogUnity.Tests
             }
 
             [Theory]
-            [InlineData("\"value\":[1]")]
-            [InlineData("\"value\":1e400")]
-            [InlineData("\"value\":true,\"key\":1")]
-            [InlineData("\"value\":true,\"failed\":\"no\"")]
-            [InlineData("\"value\":true,\"reason\":\"text\"")]
-            [InlineData("\"value\":true,\"reason\":{\"code\":1}")]
-            [InlineData("\"value\":true,\"reason\":{\"condition_index\":0.5}")]
-            [InlineData("\"value\":true,\"reason\":{\"description\":false}")]
-            [InlineData("\"value\":true,\"metadata\":[]")]
-            [InlineData("\"value\":true,\"metadata\":{\"id\":\"1\"}")]
-            [InlineData("\"value\":true,\"metadata\":{\"version\":1.5}")]
-            [InlineData("\"value\":true,\"metadata\":{\"description\":1}")]
-            [InlineData("\"value\":true,\"metadata\":{\"has_experiment\":1}")]
-            [InlineData("\"value\":true,\"metadata\":{\"config_version\":\"2\"}")]
-            [InlineData("\"value\":true,\"metadata\":{\"rule_type\":1}")]
-            [InlineData("\"value\":true,\"metadata\":{\"rule_id\":1}")]
-            [InlineData("\"value\":true,\"metadata\":{\"variant_key\":1}")]
-            [InlineData("\"value\":true,\"metadata\":{\"forced_variant\":\"yes\"}")]
-            [InlineData("\"value\":true,\"metadata\":{\"experiment_id\":\"9\"}")]
-            public void WithWrongFieldType_ReadsAsDisabledWithoutAffectingOthers(string members)
+            [InlineData("null")]
+            [InlineData("\"on\"")]
+            [InlineData("[]")]
+            [InlineData("{\"value\":[1]}")]
+            [InlineData("{\"value\":1e400}")]
+            [InlineData("{\"value\":true,\"key\":1}")]
+            [InlineData("{\"value\":true,\"failed\":\"no\"}")]
+            [InlineData("{\"value\":true,\"reason\":\"text\"}")]
+            [InlineData("{\"value\":true,\"reason\":{\"code\":1}}")]
+            [InlineData("{\"value\":true,\"reason\":{\"condition_index\":0.5}}")]
+            [InlineData("{\"value\":true,\"reason\":{\"description\":false}}")]
+            [InlineData("{\"value\":true,\"metadata\":[]}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"id\":\"1\"}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"version\":1.5}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"description\":1}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"has_experiment\":1}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"config_version\":\"2\"}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"rule_type\":1}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"rule_id\":1}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"variant_key\":1}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"forced_variant\":\"yes\"}}")]
+            [InlineData("{\"value\":true,\"metadata\":{\"experiment_id\":\"9\"}}")]
+            public void WithWrongFieldType_ReadsAsDisabledWithoutAffectingOthers(string record)
             {
                 var cache = Load(
-                    "{\"flags\":{\"garden\":{" + members + "},\"sibling\":{\"value\":\"blue\"}}}"
+                    "{\"flags\":{\"garden\":" + record + ",\"sibling\":{\"value\":\"blue\"}}}"
                 );
 
                 Assert.Equal(false, cache.GetFlag("garden"));
@@ -270,10 +279,10 @@ namespace PostHogUnity.Tests
             {
                 const string blue = "{\"value\":\"blue\",\"metadata\":{\"payload\":\"1\"}}";
                 var cache = Load(
-                    $"{{\"flags\":{{\"failed\":{blue},\"unreadable\":{blue},\"absent\":{blue}}}}}"
+                    $"{{\"flags\":{{\"failed\":{blue},\"unreadable\":{blue},\"list\":{blue},\"absent\":{blue}}}}}"
                 );
                 Load(
-                    "{\"errorsWhileComputingFlags\":true,\"flags\":{\"failed\":{\"value\":\"red\",\"failed\":true},\"unreadable\":{\"value\":[]}}}",
+                    "{\"errorsWhileComputingFlags\":true,\"flags\":{\"failed\":{\"value\":\"red\",\"failed\":true},\"unreadable\":{\"value\":[]},\"list\":[]}}",
                     cache
                 );
 
@@ -281,6 +290,7 @@ namespace PostHogUnity.Tests
                 Assert.Equal("1", cache.GetPayload("failed"));
                 Assert.Equal(false, cache.GetFlag("unreadable"));
                 Assert.Null(cache.GetPayload("unreadable"));
+                Assert.Equal(false, cache.GetFlag("list"));
                 Assert.Equal("blue", cache.GetFlag("absent"));
             }
 
@@ -309,6 +319,38 @@ namespace PostHogUnity.Tests
                 Assert.Equal("blue", cache.GetFlag("garden"));
                 Assert.Equal("1", cache.GetPayload("garden"));
                 Assert.False(cache.GetFlagDetails("garden").IsTyped);
+            }
+        }
+
+        [Fact]
+        public void TheRequestUrl_AsksForVersion4()
+        {
+            Assert.Equal(
+                "https://us.i.posthog.com/flags/?v=4",
+                NetworkClient.FlagsUrl("https://us.i.posthog.com/")
+            );
+        }
+
+        [Fact]
+        public void ANumberPayload_IsReadTheSameInEveryCulture()
+        {
+            var culture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+                var cache = Load("{\"flags\":{\"garden\":{\"value\":1.25}}}");
+                var json = new PostHogFeatureFlag(
+                    "garden",
+                    true,
+                    cache.GetPayload("garden")
+                ).GetPayloadJson();
+
+                Assert.Equal(1.25, json.GetDouble());
+                Assert.Equal(1.25f, json.GetFloat());
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = culture;
             }
         }
 

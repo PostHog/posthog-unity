@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace PostHogUnity
 {
@@ -146,7 +147,13 @@ namespace PostHogUnity
                     int i => i,
                     long l => l,
                     decimal dec => (float)dec,
-                    string s when float.TryParse(s, out var parsed) => parsed,
+                    string s
+                        when float.TryParse(
+                            s,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out var parsed
+                        ) => parsed,
                     _ => defaultValue,
                 };
             }
@@ -172,7 +179,13 @@ namespace PostHogUnity
                     int i => i,
                     long l => l,
                     decimal dec => (double)dec,
-                    string s when double.TryParse(s, out var parsed) => parsed,
+                    string s
+                        when double.TryParse(
+                            s,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out var parsed
+                        ) => parsed,
                     _ => defaultValue,
                 };
             }

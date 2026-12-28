@@ -14,20 +14,16 @@ namespace PostHogUnity
     static class FlagRecordReader
     {
         /// <summary>
-        /// Whether a record is typed. A null <c>value</c> is a typed value.
-        /// </summary>
-        public static bool IsTyped(Dictionary<string, object> record) =>
-            record.ContainsKey("value");
-
-        /// <summary>
         /// Reads a typed record. A record with a known field of the wrong JSON type can't be
         /// read and becomes a disabled flag, so that it doesn't affect the other flags.
         /// </summary>
-        public static FeatureFlag Read(string key, Dictionary<string, object> record)
+        public static FeatureFlag Read(string key, object record)
         {
             try
             {
-                return ReadRecord(record);
+                return ReadRecord(
+                    record as Dictionary<string, object> ?? throw WrongType("record")
+                );
             }
             catch (FormatException ex)
             {

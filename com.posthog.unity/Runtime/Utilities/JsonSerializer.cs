@@ -339,6 +339,24 @@ namespace PostHogUnity
                         case 't':
                             sb.Append('\t');
                             break;
+                        case 'b':
+                            sb.Append('\b');
+                            break;
+                        case 'f':
+                            sb.Append('\f');
+                            break;
+                        case 'u'
+                            when pos + 4 < json.Length
+                                && ushort.TryParse(
+                                    json.Substring(pos + 1, 4),
+                                    NumberStyles.AllowHexSpecifier,
+                                    CultureInfo.InvariantCulture,
+                                    out var unit
+                                ):
+                            // A UTF-16 unit; a surrogate pair is two escapes.
+                            sb.Append((char)unit);
+                            pos += 4;
+                            break;
                         default:
                             sb.Append(escaped);
                             break;

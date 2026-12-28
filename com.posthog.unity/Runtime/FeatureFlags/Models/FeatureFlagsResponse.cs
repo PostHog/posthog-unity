@@ -8,11 +8,6 @@ namespace PostHogUnity
     class FeatureFlagsResponse
     {
         /// <summary>
-        /// Version of the /flags response that the SDK requests.
-        /// </summary>
-        internal const int ApiVersion = 4;
-
-        /// <summary>
         /// Current schema version for cached flags. Records read from a v=4 response keep the
         /// members of this version, so an older SDK version can still read the cache.
         /// </summary>
@@ -119,14 +114,13 @@ namespace PostHogUnity
                 response.Flags = new Dictionary<string, FeatureFlag>();
                 foreach (var kvp in v4FlagsDict)
                 {
-                    if (kvp.Value is Dictionary<string, object> flagDict)
-                    {
-                        var isTyped = FlagRecordReader.IsTyped(flagDict);
-                        response.HasUntypedFlags |= !isTyped;
-                        response.Flags[kvp.Key] = isTyped
-                            ? FlagRecordReader.Read(kvp.Key, flagDict)
-                            : FeatureFlag.FromDictionary(flagDict);
-                    }
+                    var isUntyped =
+                        kvp.Value is Dictionary<string, object> flagDict
+                        && !flagDict.ContainsKey("value");
+                    response.HasUntypedFlags |= isUntyped;
+                    response.Flags[kvp.Key] = isUntyped
+                        ? FeatureFlag.FromDictionary((Dictionary<string, object>)kvp.Value)
+                        : FlagRecordReader.Read(kvp.Key, kvp.Value);
                 }
             }
 
