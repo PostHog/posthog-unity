@@ -50,14 +50,15 @@ Include a changeset file in your PR (created via `pnpm changeset`).
 
 No release label is required. When the PR is merged to `main`, the release workflow:
 
-1. Checks for pending changesets
-2. Sends a Slack notification requesting approval
-3. On approval:
+1. Checks that the version on `main` was released, and checks for pending changesets
+2. Applies the pending version in a job without release credentials and builds the package
+3. Sends a Slack notification requesting approval
+4. On approval:
    - Applies changesets (bumps version, updates CHANGELOG.md)
    - Syncs version to `com.posthog.unity/package.json` and `SdkInfo.Generated.cs`
    - Commits the version bump to `main`
    - Creates a git tag (`vX.Y.Z`)
-   - Creates a GitHub Release with auto-generated notes
+   - Creates a GitHub Release, tagged `X.Y.Z`, with the notes from CHANGELOG.md
 
 ### Manual trigger
 
@@ -88,9 +89,18 @@ The workflow only triggers when:
 
 Ensure your PR includes a changeset file in `.changeset/`. Run `pnpm changeset` to create one.
 
-### Need to re-run a failed release
+### Unfinished releases
 
-Go to [Actions > Release](../../actions/workflows/release.yml) and click **Run workflow**.
+The version bump is committed to `main` before the release is tagged, so a failure in between leaves a version on `main` that never shipped. A version is unfinished if its `X.Y.Z` tag is missing. The GitHub Release creates that tag, after the workflow pushes `vX.Y.Z`. While a version is unfinished, every `Release` run fails in `Check for changesets`, even with no pending changesets, so the next release can't bump past it.
+
+1. On the run that failed, use **Re-run failed jobs** and approve the `Release` environment again. The rerun finds the version bump that is already on `main`, skips the commit, and creates whatever is missing at that commit: the `vX.Y.Z` tag and the GitHub Release. Changesets merged since then wait for the next run.
+2. Re-run the blocked `Release` run, if there is one.
+
+Don't use **Re-run all jobs**. It starts again from `Check for changesets`, which then fails because the version is unfinished, and after that the run can't finish the release.
+
+A re-run isn't possible when someone already used **Re-run all jobs**, when the run is more than 30 days old, or when the bug is in `release.yml` itself, because a re-run uses the workflow file from the original run. In that case, create the missing `vX.Y.Z` tag and the `X.Y.Z` GitHub Release by hand at the `chore: release X.Y.Z` commit, not at the tip of `main`. The release tags are protected, so use a one-off workflow, reviewed by a maintainer, that runs under the `Release` environment with the Releaser App's token.
+
+If the version can't or shouldn't be released, abandon it. Merge a changeset if none is pending, then run `Release` from the Actions tab with `allow_untagged` checked. The next version is released instead, and its GitHub release notes include the abandoned version's changelog entry. Don't abandon a version whose `vX.Y.Z` tag exists: users can already install it, so create the missing GitHub Release instead.
 
 ### Failed or cancelled release
 

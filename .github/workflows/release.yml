@@ -6,6 +6,12 @@ on:
     paths:
       - '.changeset/*.md'
   workflow_dispatch:
+    inputs:
+      allow_untagged:
+        description: "Allow bumping past an unfinished release on main (use only to abandon it)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changesets: ${{ steps.check.outputs.has-changesets }}
+      version: ${{ steps.version.outputs.version }}
     steps:
 
       - name: Checkout repository
@@ -28,6 +35,15 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Check for an unfinished release
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && 'true' || '' }}
+        run: node scripts/release-state.cjs check-previous ${ALLOW_UNTAGGED:+--allow-untagged}
+
+      - name: Read the current version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Check for changesets
         id: check
@@ -41,9 +57,50 @@ jobs:
             echo "has-changesets=true" >> "$GITHUB_OUTPUT"
           fi
 
+  build-candidate:
+    name: Build release candidate
+    needs: check-changesets
+    if: needs.check-changesets.outputs.has-changesets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          # TODO: pnpm/setup does not read .nvmrc yet. Keep this in sync with .nvmrc
+          # until https://github.com/jasongin/nvs/pull/315 lands.
+          # pnpm/setup installs runtimes via pnpm runtime, which requires pnpm >=11.1.0.
+          version: 11.29.0
+          runtime: node@24
+          cache: true
+          install: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          # Keep in sync with DOTNET_VERSION in ci.yml.
+          dotnet-version: 9.0.102
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply the pending version
+        run: |
+          pnpm changeset version
+          ./scripts/bump-version.sh "$(node -p "require('./package.json').version")"
+
+      - name: Build package
+        run: ./bin/build
+
   notify-approval-needed:
     name: Notify Slack - Approval Needed
-    needs: check-changesets
+    needs: [check-changesets, build-candidate]
     if: needs.check-changesets.outputs.has-changesets == 'true'
     uses: PostHog/.github/.github/workflows/notify-approval-needed.yml@5ba5d24966f2c416ca792654638e4ce6f19f545b
     with:
@@ -75,10 +132,10 @@ jobs:
 
   version-bump:
     name: Bump version, commit, and tag
-    needs: [check-changesets, notify-approval-needed]
+    needs: [check-changesets, build-candidate, notify-approval-needed]
     runs-on: ubuntu-latest
     # Use `always()` to ensure the job runs even if the notify-approval-needed job fails
-    if: always() && needs.check-changesets.outputs.has-changesets == 'true'
+    if: always() && needs.check-changesets.outputs.has-changesets == 'true' && needs.build-candidate.result == 'success'
     environment: "Release" # Requires approval from a maintainer
     permissions:
       contents: read
@@ -131,8 +188,31 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # A failed attempt of this run may have already committed the version bump. Finish that version
+      # instead of applying changesets merged since.
+      - name: Check for an earlier version bump
+        id: earlier-bump
+        env:
+          PREVIOUS_VERSION: ${{ needs.check-changesets.outputs.version }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$VERSION" = "$PREVIOUS_VERSION" ]; then
+            exit 0
+          fi
+          COMMIT=$(git log -1 --format=%H -S"\"version\": \"$VERSION\"" -- package.json)
+          echo "Finishing $VERSION from ${COMMIT:?No commit found for $VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an unfinished release
+        if: steps.earlier-bump.outputs.commit == ''
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && 'true' || '' }}
+        run: node scripts/release-state.cjs check-previous ${ALLOW_UNTAGGED:+--allow-untagged} --state "$RUNNER_TEMP/unfinished.json"
+
       - name: Apply changesets and update version
         id: apply-changesets
+        if: steps.earlier-bump.outputs.commit == ''
         run: |
           pnpm changeset version
           NEW_VERSION=$(node -p "require('./package.json').version")
@@ -140,12 +220,18 @@ jobs:
           echo "New version: $NEW_VERSION"
 
       - name: Sync version to all platform files
+        if: steps.earlier-bump.outputs.commit == ''
         env:
           NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
         run: ./scripts/bump-version.sh "$NEW_VERSION"
 
+      - name: Check that abandoned versions were bumped
+        if: steps.earlier-bump.outputs.commit == ''
+        run: node scripts/release-state.cjs check-abandoned --state "$RUNNER_TEMP/unfinished.json"
+
       - name: Check for version bump changes
         id: check-changes
+        if: steps.earlier-bump.outputs.commit == ''
         run: |
           if [ -z "$(git status --porcelain)" ]; then
             echo "No changes to commit"
@@ -165,39 +251,57 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
 
-      - name: Sync checkout to release commit
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+      - name: Select the release commit
+        id: target
+        if: steps.earlier-bump.outputs.commit != '' || steps.commit-version-bump.outputs.commit-hash != ''
         env:
-          COMMIT_HASH: ${{ steps.commit-version-bump.outputs.commit-hash }}
+          VERSION: ${{ steps.earlier-bump.outputs.version || steps.apply-changesets.outputs.new-version }}
+          COMMIT: ${{ steps.earlier-bump.outputs.commit || steps.commit-version-bump.outputs.commit-hash }}
+        run: |
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Sync checkout to release commit
+        if: steps.target.outputs.commit != ''
+        env:
+          COMMIT_HASH: ${{ steps.target.outputs.commit }}
         run: |
           git fetch origin main
           git reset --hard "$COMMIT_HASH"
       - name: Tag and push
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.target.outputs.commit != ''
         env:
           GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
+          NEW_VERSION: ${{ steps.target.outputs.version }}
         run: |
+          if git rev-parse --verify --quiet "refs/tags/v$NEW_VERSION"; then
+            echo "Tag v$NEW_VERSION already exists"
+            exit 0
+          fi
           git tag -a "v$NEW_VERSION" -m "v$NEW_VERSION"
           git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "v$NEW_VERSION"
 
       - name: Create GitHub Release
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.target.outputs.commit != ''
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
+          NEW_VERSION: ${{ steps.target.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.target.outputs.commit }}
         run: |
-          # Extract the latest changelog entry (content between first and second ## header)
-          LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' CHANGELOG.md)
+          if gh release view "$NEW_VERSION" --json url --jq .url; then
+            echo "GitHub Release $NEW_VERSION already exists"
+            exit 0
+          fi
+          NOTES=$(node scripts/release-state.cjs notes --package com.posthog.unity --version "$NEW_VERSION")
           gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             /repos/${{ github.repository }}/releases \
             -f tag_name="$NEW_VERSION" \
-            -f target_commitish='main' \
+            -f target_commitish="$RELEASE_COMMIT" \
             -f name="$NEW_VERSION" \
-            -f body="$LAST_CHANGELOG_ENTRY" \
+            -f body="$NOTES" \
             -F draft=false \
             -F prerelease=false \
             -F generate_release_notes=false
@@ -218,9 +322,9 @@ jobs:
               "sdk": "posthog-unity",
               "jobName": "version-bump",
               "packageName": "posthog-unity",
-              "packageVersion": "${{ steps.apply-changesets.outputs.new-version || 'unknown' }}",
+              "packageVersion": "${{ steps.target.outputs.version || steps.apply-changesets.outputs.new-version || 'unknown' }}",
               "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "alertText": ":rotating_light: Failed to prepare release posthog-unity@${{ steps.apply-changesets.outputs.new-version }} :rotating_light:",
+              "alertText": ":rotating_light: Failed to prepare release posthog-unity@${{ steps.target.outputs.version || steps.apply-changesets.outputs.new-version }} :rotating_light:",
               "alertContext": "The version bump/changelog step failed before packages were published."
             }
 

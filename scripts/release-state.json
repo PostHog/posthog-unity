@@ -1,0 +1,9 @@
+[
+  {
+    "name": "com.posthog.unity",
+    "versionFile": "com.posthog.unity/package.json",
+    "versionPattern": "\"version\": \"([^\"]+)\"",
+    "tagPrefix": "",
+    "changelog": "CHANGELOG.md"
+  }
+]
