@@ -153,7 +153,7 @@ namespace PostHogUnity.Tests
                 return sdk;
             }
 
-            static void CompleteFetch(FeatureFlagManager manager, string json)
+            internal static void CompleteFetch(FeatureFlagManager manager, string json)
             {
                 typeof(FeatureFlagManager)
                     .GetMethod("OnFetchComplete", BindingFlags.Instance | BindingFlags.NonPublic)

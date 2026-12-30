@@ -96,7 +96,7 @@ namespace PostHogUnity
                     sb.Append(
                         double.IsNaN(d) || double.IsInfinity(d)
                             ? "null"
-                            : d.ToString(CultureInfo.InvariantCulture)
+                            : d.ToString("R", CultureInfo.InvariantCulture)
                     );
                     break;
                 case decimal dec:
@@ -339,6 +339,24 @@ namespace PostHogUnity
                         case 't':
                             sb.Append('\t');
                             break;
+                        case 'b':
+                            sb.Append('\b');
+                            break;
+                        case 'f':
+                            sb.Append('\f');
+                            break;
+                        case 'u'
+                            when pos + 4 < json.Length
+                                && ushort.TryParse(
+                                    json.Substring(pos + 1, 4),
+                                    NumberStyles.AllowHexSpecifier,
+                                    CultureInfo.InvariantCulture,
+                                    out var unit
+                                ):
+                            // A UTF-16 unit; a surrogate pair is two escapes.
+                            sb.Append((char)unit);
+                            pos += 4;
+                            break;
                         default:
                             sb.Append(escaped);
                             break;
@@ -415,30 +433,26 @@ namespace PostHogUnity
             }
 
             string numStr = json.Substring(start, pos - start);
-            if (numStr.Contains(".") || numStr.Contains("e") || numStr.Contains("E"))
-            {
-                if (
-                    double.TryParse(
-                        numStr,
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out double d
-                    )
+            if (
+                long.TryParse(
+                    numStr,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long l
                 )
-                    return d;
-            }
-            else
-            {
-                if (
-                    long.TryParse(
-                        numStr,
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out long l
-                    )
+            )
+                return l;
+
+            // A fraction, an exponent or an integer beyond the range of a long.
+            if (
+                double.TryParse(
+                    numStr,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double d
                 )
-                    return l;
-            }
+            )
+                return d;
 
             return null;
         }

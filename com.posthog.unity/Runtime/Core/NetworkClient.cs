@@ -282,8 +282,7 @@ namespace PostHogUnity
             Dictionary<string, Dictionary<string, object>> groupProperties = null
         )
         {
-            var normalizedHost = host.TrimEnd('/');
-            var url = $"{normalizedHost}/flags/?v={FeatureFlagsResponse.CurrentVersion}";
+            var url = FlagsUrl(host);
 
             var body = new Dictionary<string, object>
             {
@@ -322,6 +321,8 @@ namespace PostHogUnity
 
             return request;
         }
+
+        internal static string FlagsUrl(string host) => $"{host.TrimEnd('/')}/flags/?v=4";
 
         static void ApplyDefaultHeaders(UnityWebRequest request)
         {
