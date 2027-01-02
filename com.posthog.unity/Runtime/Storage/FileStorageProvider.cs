@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 
@@ -10,7 +11,9 @@ namespace PostHogUnity
     /// <summary>
     /// File-based storage provider for Standalone and Mobile platforms.
     /// Uses one file per event for crash resilience.
-    /// File I/O is performed on a background thread to avoid blocking the main thread.
+    /// Event files are written and deleted on a worker thread, one at a time and in the order they were
+    /// requested, so a call returns before the file changes. <see cref="FlushPendingWrites"/> waits for all of
+    /// them. State is written before the call returns, so a crash right after it can't bring back the last one.
     /// </summary>
     public class FileStorageProvider : IStorageProvider
     {
@@ -19,8 +22,13 @@ namespace PostHogUnity
         readonly object _lock = new();
         List<string> _eventIds;
 
-        // Track pending writes so we can wait for them on shutdown
-        readonly ConcurrentDictionary<string, Task> _pendingWrites = new();
+        // The last file operation requested. Each one starts when the one before it ends, so a load, a delete
+        // or a clear always sees the files as they were left by what was requested before it.
+        readonly object _workLock = new();
+        Task _lastWork = Task.CompletedTask;
+
+        // Failures on the worker, logged by the next call, because Unity's logging stays on the caller's thread.
+        readonly ConcurrentQueue<Action> _failureLogs = new();
 
         /// <inheritdoc />
         public void Initialize(string basePath)
@@ -83,67 +91,67 @@ namespace PostHogUnity
                 }
             }
 
-            // Write file on background thread to avoid blocking main thread
-            // Note: We don't call PostHogLogger from inside Task.Run() because
-            // UnityEngine.Debug.Log() is not thread-safe
             var filePath = GetEventFilePath(id);
-            var writeTask = Task.Run(() =>
+            RunInOrder(() =>
             {
                 try
                 {
                     File.WriteAllText(filePath, jsonData);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    _failureLogs.Enqueue(() =>
+                        PostHogLogger.Error($"Failed to save event {id}", ex)
+                    );
                     // Remove from index if write failed
                     lock (_lock)
                     {
                         _eventIds.Remove(id);
                     }
                 }
-                finally
-                {
-                    _pendingWrites.TryRemove(id, out _);
-                }
             });
-
-            _pendingWrites[id] = writeTask;
         }
 
         /// <inheritdoc />
         public string LoadEvent(string id)
         {
-            // Wait for any pending write for this event to complete
-            if (_pendingWrites.TryGetValue(id, out var pendingWrite))
-            {
-                try
-                {
-                    pendingWrite.Wait();
-                }
-                catch (AggregateException)
-                {
-                    // Write failed, but we'll handle that below
-                }
-            }
+            WaitForPendingWork();
+            return ReadEvent(id);
+        }
 
-            lock (_lock)
-            {
-                try
+        /// <summary>
+        /// Loads events on the worker thread, after the file operations requested before this call and before
+        /// the ones requested after it.
+        /// </summary>
+        /// <returns>The serialized events in the order of <paramref name="ids"/>, null for one not found.</returns>
+        internal Task<List<string>> LoadEventsAsync(List<string> ids)
+        {
+            var events = new List<string>(ids.Count);
+            return RunInOrder(() =>
                 {
-                    var filePath = GetEventFilePath(id);
-                    if (File.Exists(filePath))
+                    foreach (var id in ids)
                     {
-                        return File.ReadAllText(filePath);
+                        events.Add(ReadEvent(id));
                     }
-                }
-                catch (Exception ex)
-                {
-                    PostHogLogger.Error($"Failed to load event {id}", ex);
-                    // Remove corrupted event from index
-                    _eventIds.Remove(id);
-                    TryDeleteFile(GetEventFilePath(id));
-                }
+                })
+                .ContinueWith(
+                    _ => events,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+        }
 
+        string ReadEvent(string id)
+        {
+            try
+            {
+                var filePath = GetEventFilePath(id);
+                return File.Exists(filePath) ? File.ReadAllText(filePath) : null;
+            }
+            catch (Exception ex)
+            {
+                _failureLogs.Enqueue(() => PostHogLogger.Error($"Failed to load event {id}", ex));
                 return null;
             }
         }
@@ -151,33 +159,13 @@ namespace PostHogUnity
         /// <inheritdoc />
         public void DeleteEvent(string id)
         {
-            // Wait for any pending write for this event to complete before deleting
-            if (_pendingWrites.TryGetValue(id, out var pendingWrite))
-            {
-                try
-                {
-                    pendingWrite.Wait();
-                }
-                catch (AggregateException)
-                {
-                    // Write failed, continue with deletion anyway
-                }
-            }
-
             lock (_lock)
             {
-                try
-                {
-                    var filePath = GetEventFilePath(id);
-                    TryDeleteFile(filePath);
-                    _eventIds.Remove(id);
-                    PostHogLogger.Debug($"Deleted event {id}");
-                }
-                catch (Exception ex)
-                {
-                    PostHogLogger.Error($"Failed to delete event {id}", ex);
-                }
+                _eventIds.Remove(id);
             }
+
+            RunInOrder(() => TryDeleteFile(GetEventFilePath(id)));
+            PostHogLogger.Debug($"Deleted event {id}");
         }
 
         /// <inheritdoc />
@@ -201,54 +189,64 @@ namespace PostHogUnity
         /// <inheritdoc />
         public void Clear()
         {
-            // Wait for all pending writes before clearing
-            FlushPendingWrites();
-
+            string[] ids;
             lock (_lock)
             {
-                try
-                {
-                    // Create a copy to iterate since we're modifying the collection
-                    var eventIdsCopy = new List<string>(_eventIds);
-                    foreach (var id in eventIdsCopy)
-                    {
-                        TryDeleteFile(GetEventFilePath(id));
-                    }
-                    _eventIds.Clear();
-                    PostHogLogger.Debug("Cleared all events");
-                }
-                catch (Exception ex)
-                {
-                    PostHogLogger.Error("Failed to clear events", ex);
-                }
+                ids = _eventIds.ToArray();
+                _eventIds.Clear();
             }
+
+            RunInOrder(() =>
+            {
+                foreach (var id in ids)
+                {
+                    TryDeleteFile(GetEventFilePath(id));
+                }
+            });
+            PostHogLogger.Debug("Cleared all events");
         }
 
         /// <summary>
-        /// Waits for all pending file writes to complete.
+        /// Waits for all requested file operations to complete.
         /// Call this before app shutdown to ensure all events are persisted.
         /// </summary>
         public void FlushPendingWrites()
         {
-            // Copy values to array without LINQ
-            var values = _pendingWrites.Values;
-            var pendingTasks = new Task[values.Count];
-            values.CopyTo(pendingTasks, 0);
-            if (pendingTasks.Length > 0)
+            WaitForPendingWork();
+            LogFailures();
+        }
+
+        internal Task RunInOrder(Action work)
+        {
+            LogFailures();
+            lock (_workLock)
             {
-                PostHogLogger.Debug(
-                    $"Waiting for {pendingTasks.Length} pending writes to complete"
+                // The work handles its own exceptions: a failed one must not stop those after it.
+                _lastWork = _lastWork.ContinueWith(
+                    _ => work(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default
                 );
-                try
-                {
-                    Task.WaitAll(pendingTasks);
-                }
-                catch (AggregateException ex)
-                {
-                    PostHogLogger.Warning(
-                        $"Some pending writes failed: {ex.InnerExceptions.Count} errors"
-                    );
-                }
+                return _lastWork;
+            }
+        }
+
+        void WaitForPendingWork()
+        {
+            Task lastWork;
+            lock (_workLock)
+            {
+                lastWork = _lastWork;
+            }
+            lastWork.Wait();
+        }
+
+        void LogFailures()
+        {
+            while (_failureLogs.TryDequeue(out var log))
+            {
+                log();
             }
         }
 
@@ -311,7 +309,7 @@ namespace PostHogUnity
             return Path.Combine(_statePath, $"{key}.json");
         }
 
-        static void TryDeleteFile(string path)
+        void TryDeleteFile(string path)
         {
             try
             {
@@ -322,7 +320,9 @@ namespace PostHogUnity
             }
             catch (Exception ex)
             {
-                PostHogLogger.Warning($"Failed to delete file {path}: {ex.Message}");
+                _failureLogs.Enqueue(() =>
+                    PostHogLogger.Warning($"Failed to delete file {path}: {ex.Message}")
+                );
             }
         }
     }

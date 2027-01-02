@@ -21,24 +21,23 @@ namespace PostHogUnity.Tests
             queue.Enqueue(new List<RREvent> { RREvent.CreateMeta(100, 200, "Home", 123L) });
 
             var envelope = Assert.Single(GetQueuedEvents(queue));
-            Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$", envelope.Timestamp);
-            Assert.Equal(123L, Assert.Single(envelope.SnapshotData).Timestamp);
-            Assert.True(Guid.TryParse(envelope.Uuid, out _));
-            var serialized = envelope.ToDictionary("test-api-key");
-            Assert.Equal("$snapshot", serialized["event"]);
-            Assert.Equal("test-api-key", serialized["api_key"]);
-            Assert.Equal("distinct-id", serialized["distinct_id"]);
-            Assert.Equal(envelope.Timestamp, serialized["timestamp"]);
-            Assert.Equal(envelope.Uuid, serialized["uuid"]);
-            var properties = Assert.IsType<Dictionary<string, object>>(serialized["properties"]);
-            Assert.Equal("session-id", properties["$session_id"]);
-            Assert.Equal("session-id", properties["$window_id"]);
-            Assert.Equal("mobile", properties["$snapshot_source"]);
-            var snapshots = Assert.IsType<List<Dictionary<string, object>>>(
-                properties["$snapshot_data"]
+            using var json = System.Text.Json.JsonDocument.Parse(envelope.Json.Result);
+            var serialized = json.RootElement;
+            Assert.Matches(
+                @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$",
+                serialized.GetProperty("timestamp").GetString()
             );
-            var snapshot = Assert.Single(snapshots);
-            Assert.Equal(123L, snapshot["timestamp"]);
+            Assert.True(Guid.TryParse(envelope.Uuid, out _));
+            Assert.Equal("$snapshot", serialized.GetProperty("event").GetString());
+            Assert.Equal("test-api-key", serialized.GetProperty("api_key").GetString());
+            Assert.Equal("distinct-id", serialized.GetProperty("distinct_id").GetString());
+            Assert.Equal(envelope.Uuid, serialized.GetProperty("uuid").GetString());
+            var properties = serialized.GetProperty("properties");
+            Assert.Equal("session-id", properties.GetProperty("$session_id").GetString());
+            Assert.Equal("session-id", properties.GetProperty("$window_id").GetString());
+            Assert.Equal("mobile", properties.GetProperty("$snapshot_source").GetString());
+            var snapshot = Assert.Single(properties.GetProperty("$snapshot_data").EnumerateArray());
+            Assert.Equal(123L, snapshot.GetProperty("timestamp").GetInt64());
         }
 
         [Theory]
@@ -88,60 +87,72 @@ namespace PostHogUnity.Tests
             Assert.Equal(0, queue.Count);
         }
 
-        [Fact]
-        public void PrepareBodyGzipsSerializedBatch()
+        [Theory]
+        [InlineData("[{\"n\":1}]", "{\"n\":1}")]
+        [InlineData(
+            "[{\"text\":\"caf\u00e9\"},{\"n\":2},{}]",
+            "{\"text\":\"caf\u00e9\"}",
+            "{\"n\":2}",
+            "{}"
+        )]
+        public async Task PreparedBodyIsAJsonArrayOfTheSnapshots(
+            string expected,
+            params string[] snapshots
+        )
         {
-            var batchList = new List<Dictionary<string, object>>
-            {
-                new() { ["event"] = "$snapshot", ["text"] = "caf\u00e9 \"quoted\"" },
-                new() { ["event"] = "$snapshot", ["n"] = 2 },
-            };
+            var serialized = Serialized(snapshots);
 
-            var (payloadBytes, useCompression, compressionError) = ReplayQueue.PrepareBody(
-                batchList
-            );
+            var compressed = ReplayQueue.PrepareBody(serialized);
+            var inline = await ReplayQueue.PrepareBodyInline(serialized);
 
-            Assert.Null(compressionError);
-
-            Assert.True(useCompression);
-            using var input = new System.IO.MemoryStream(payloadBytes);
+            Assert.Null(compressed.CompressionError);
+            Assert.True(compressed.UseCompression);
+            using var input = new MemoryStream(compressed.PayloadBytes);
             using var gzip = new System.IO.Compression.GZipStream(
                 input,
                 System.IO.Compression.CompressionMode.Decompress
             );
-            using var reader = new System.IO.StreamReader(gzip, System.Text.Encoding.UTF8);
-            Assert.Equal(JsonSerializer.Serialize(batchList), reader.ReadToEnd());
-        }
-
-        [Fact]
-        public async Task PrepareBodyInlineMatchesPrepareBody()
-        {
-            var batchList = new List<Dictionary<string, object>>
-            {
-                new() { ["event"] = "$snapshot", ["n"] = 1 },
-            };
-
-            var prepare = ReplayQueue.PrepareBodyInline(batchList);
-
-            // Already completed: it ran on the calling thread.
-            Assert.True(prepare.IsCompletedSuccessfully);
-            var prepared = await prepare;
-            Assert.Equal(ReplayQueue.PrepareBody(batchList).PayloadBytes, prepared.PayloadBytes);
-            Assert.True(prepared.UseCompression);
+            using var reader = new StreamReader(gzip, System.Text.Encoding.UTF8);
+            Assert.Equal(expected, reader.ReadToEnd());
+            // Compressing would block the main thread.
+            Assert.False(inline.UseCompression);
+            Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(inline.PayloadBytes));
         }
 
         [Fact]
         public void PrepareBodyInlineReturnsSerializationFailureAsFaultedTask()
         {
-            var batchList = new List<Dictionary<string, object>>
-            {
-                new() { ["event"] = "$snapshot", ["bad"] = new ThrowingToString() },
-            };
+            var serialized = Serialized("{}");
+            serialized.Add(Task.FromException<byte[]>(new InvalidOperationException("bad value")));
 
-            var prepare = ReplayQueue.PrepareBodyInline(batchList);
+            var prepare = ReplayQueue.PrepareBodyInline(serialized);
 
             Assert.True(prepare.IsFaulted);
             Assert.IsType<InvalidOperationException>(prepare.Exception.GetBaseException());
+        }
+
+        [Fact]
+        public void InlineBatchTooLargeIsKeptForACompressedRetry()
+        {
+            var harness = new ReplayHarness();
+            harness.Enqueue("retained");
+            harness.Results.Enqueue((false, 413));
+
+            RunCoroutine(harness.Queue.FlushCoroutine(prepareInline: true));
+            Assert.Equal(1, harness.Queue.Count);
+
+            harness.Now = harness.Now.AddSeconds(5);
+            harness.Results.Enqueue((true, 200));
+            RunCoroutine(harness.Queue.FlushCoroutine());
+            Assert.Equal(new[] { true, false }, harness.PrepareInline);
+            Assert.Equal(0, harness.Queue.Count);
+        }
+
+        static List<Task<byte[]>> Serialized(params string[] snapshots)
+        {
+            return snapshots
+                .Select(json => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(json)))
+                .ToList();
         }
 
         [Fact]
@@ -187,11 +198,6 @@ namespace PostHogUnity.Tests
 
             Assert.Equal(new[] { true, false }, harness.PrepareInline);
             Assert.Empty(GetQueuedEvents(harness.Queue));
-        }
-
-        sealed class ThrowingToString
-        {
-            public override string ToString() => throw new InvalidOperationException("bad value");
         }
 
         [Fact]
@@ -341,8 +347,7 @@ namespace PostHogUnity.Tests
             void MatchPayload(SnapshotEvent evt)
             {
                 evt.Uuid = payload.Uuid;
-                evt.Timestamp = payload.Timestamp;
-                evt.SnapshotData = payload.SnapshotData;
+                evt.Json = payload.Json;
             }
             foreach (var evt in originals)
                 MatchPayload(evt);
@@ -365,12 +370,6 @@ namespace PostHogUnity.Tests
 
             Assert.Equal(replacements, GetQueuedEvents(harness.Queue));
             Assert.All(replacements, evt => Assert.DoesNotContain(evt, originals));
-            Assert.All(replacements, evt =>
-                Assert.Equal(
-                    JsonSerializer.Serialize(payload.ToDictionary("test-api-key")),
-                    JsonSerializer.Serialize(evt.ToDictionary("test-api-key"))
-                )
-            );
             harness.Now = harness.Now.AddSeconds(5);
             harness.Results.Enqueue((true, 200));
             RunCoroutine(harness.Queue.FlushCoroutine());

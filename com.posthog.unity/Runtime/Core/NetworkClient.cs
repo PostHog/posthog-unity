@@ -59,12 +59,17 @@ namespace PostHogUnity
         /// <summary>
         /// Sends a batch of events to the PostHog API.
         /// </summary>
-        /// <param name="payload">The batch payload to send</param>
+        /// <param name="eventsJson">The events to send, from <see cref="JsonSerializer.SerializeEvents"/></param>
         /// <param name="onComplete">Callback with (success, statusCode)</param>
-        public IEnumerator SendBatch(BatchPayload payload, Action<bool, int> onComplete)
+        public IEnumerator SendBatch(string eventsJson, Action<bool, int> onComplete)
         {
             var url = GetBatchUrl();
-            var json = JsonSerializer.SerializeBatch(payload);
+            // Stamped as the request starts: PostHog corrects the events' times by it.
+            var json = JsonSerializer.SerializeBatch(
+                _config.ApiKey,
+                UtcTimestamp.Now(),
+                eventsJson
+            );
 
             PostHogLogger.Debug($"Sending batch to {url}");
 
