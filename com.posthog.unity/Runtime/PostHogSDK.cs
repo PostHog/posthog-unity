@@ -189,7 +189,8 @@ namespace PostHogUnity
                 OnAppForeground,
                 OnAppBackground,
                 OnAppQuit,
-                _eventQueue.FlushCoroutine
+                // Inline, to take over a batch another flush is still preparing instead of skipping it.
+                () => _eventQueue.FlushCoroutine(prepareInline: true)
             );
 
             // Load super properties
@@ -270,7 +271,7 @@ namespace PostHogUnity
             _featureFlagManager?.ResetFlagCallTracking();
 
             // Flush before stopping to ensure final events are sent
-            _eventQueue?.Flush();
+            _eventQueue?.Flush(prepareInline: true);
             _eventQueue?.Stop();
 
             // Wait for any pending file writes to complete
@@ -1131,7 +1132,8 @@ namespace PostHogUnity
         {
             _sessionManager.OnBackground();
             _sessionReplayIntegration?.Pause();
-            _eventQueue.Flush();
+            // The request has to start before Unity's loop stops.
+            _eventQueue.Flush(prepareInline: true);
 
             // Synchronously flush pending file writes before backgrounding
             // to ensure data is persisted before the app may be suspended
@@ -1144,7 +1146,7 @@ namespace PostHogUnity
         void OnAppQuit()
         {
             // Flush before stopping to ensure final events are sent
-            _eventQueue.Flush();
+            _eventQueue.Flush(prepareInline: true);
             _eventQueue.Stop();
 
             // Synchronously flush pending file writes before quitting

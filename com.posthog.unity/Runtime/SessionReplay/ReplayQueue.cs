@@ -114,14 +114,7 @@ namespace PostHogUnity.SessionReplay
                 return;
             }
 
-            var evt = new SnapshotEvent
-            {
-                Uuid = UuidV7.Generate(),
-                Timestamp = UtcTimestamp.Now(),
-                DistinctId = _getDistinctId(),
-                SessionId = sessionId,
-                SnapshotData = snapshotData,
-            };
+            var evt = SnapshotEvent.Create(_apiKey, _getDistinctId(), sessionId, snapshotData);
 
             lock (_lock)
             {
@@ -157,8 +150,9 @@ namespace PostHogUnity.SessionReplay
         /// <summary>
         /// Flushes all events in the queue.
         /// </summary>
-        /// <param name="prepareInline">Serialize and compress the first batch on the main thread, so its request
-        /// starts before the coroutine first yields. Use it when the app is about to be suspended.</param>
+        /// <param name="prepareInline">Build the first batch's body on the main thread, so its request starts
+        /// before the coroutine first yields. It is sent uncompressed, because compressing it would block the
+        /// main thread. Use it when the app is about to be suspended.</param>
         public void Flush(bool prepareInline = false)
         {
             if (!_isRunning)
@@ -298,7 +292,12 @@ namespace PostHogUnity.SessionReplay
                         continue;
                     }
 
-                    if (statusCode == 413)
+                    if (statusCode == 413 && prepareInline)
+                    {
+                        // It was sent uncompressed. The next flush compresses it, and may be accepted.
+                        PauseForRetry();
+                    }
+                    else if (statusCode == 413)
                     {
                         if (batch.Count == 1)
                         {
@@ -371,10 +370,10 @@ namespace PostHogUnity.SessionReplay
         {
             var url = $"{_host}/s/";
 
-            var batchList = new List<Dictionary<string, object>>();
+            var serialized = new List<Task<byte[]>>(events.Count);
             foreach (var evt in events)
             {
-                batchList.Add(evt.ToDictionary(_apiKey));
+                serialized.Add(evt.Json);
             }
 
             Task<(byte[] PayloadBytes, bool UseCompression, Exception CompressionError)> prepare;
@@ -382,13 +381,13 @@ namespace PostHogUnity.SessionReplay
             {
                 // The app is about to be suspended, and Unity's loop stops with it. Preparing here lets the
                 // request start before the first yield, so the OS sends it before suspending the app.
-                prepare = PrepareBodyInline(batchList);
+                prepare = PrepareBodyInline(serialized);
             }
             else
             {
-                // Serializing and compressing a batch of screenshots takes over 100 ms on mobile, so it runs
-                // on a worker thread while this coroutine waits. None of it touches Unity APIs.
-                prepare = Task.Run(() => PrepareBody(batchList));
+                // Compressing a batch of screenshots takes long on mobile, so it runs on a worker thread while
+                // this coroutine waits. None of it touches Unity APIs.
+                prepare = Task.Run(() => PrepareBody(serialized));
                 while (!prepare.IsCompleted)
                 {
                     yield return null;
@@ -449,18 +448,19 @@ namespace PostHogUnity.SessionReplay
         }
 
         /// <summary>
-        /// Runs <see cref="PrepareBody"/> on the calling thread, returning a failure as a faulted task so the
-        /// caller handles both paths the same way.
+        /// Builds the uncompressed body on the calling thread, returning a failure as a faulted task so the
+        /// caller handles both paths the same way. It only waits for a snapshot still being serialized, which
+        /// is the last one at most.
         /// </summary>
         internal static Task<(
             byte[] PayloadBytes,
             bool UseCompression,
             Exception CompressionError
-        )> PrepareBodyInline(List<Dictionary<string, object>> batchList)
+        )> PrepareBodyInline(List<Task<byte[]>> serialized)
         {
             try
             {
-                return Task.FromResult(PrepareBody(batchList));
+                return Task.FromResult((JoinAsJsonArray(serialized), false, (Exception)null));
             }
             catch (Exception ex)
             {
@@ -475,11 +475,31 @@ namespace PostHogUnity.SessionReplay
             byte[] PayloadBytes,
             bool UseCompression,
             Exception CompressionError
-        ) PrepareBody(List<Dictionary<string, object>> batchList)
+        ) PrepareBody(List<Task<byte[]>> serialized)
         {
-            var json = JsonSerializer.Serialize(batchList);
-            var bodyBytes = Encoding.UTF8.GetBytes(json);
-            return PreparePayload(bodyBytes, CompressGzip);
+            return PreparePayload(JoinAsJsonArray(serialized), CompressGzip);
+        }
+
+        static byte[] JoinAsJsonArray(List<Task<byte[]>> serialized)
+        {
+            var length = serialized.Count + 1; // the brackets, and a comma between items
+            foreach (var item in serialized)
+            {
+                length += item.GetAwaiter().GetResult().Length;
+            }
+
+            var body = new byte[length];
+            var position = 0;
+            foreach (var item in serialized)
+            {
+                body[position] = (byte)(position == 0 ? '[' : ',');
+                position++;
+                var json = item.Result;
+                Buffer.BlockCopy(json, 0, body, position, json.Length);
+                position += json.Length;
+            }
+            body[position] = (byte)']';
+            return body;
         }
 
         internal static (
@@ -510,36 +530,74 @@ namespace PostHogUnity.SessionReplay
     }
 
     /// <summary>
-    /// Represents a $snapshot event for session replay.
+    /// A $snapshot event for session replay, serialized on a worker thread as soon as it is created, so nothing
+    /// is left to do for it on the main thread when it is sent.
     /// </summary>
     class SnapshotEvent
     {
         public string Uuid { get; set; }
-        public string Timestamp { get; set; }
-        public string DistinctId { get; set; }
-        public string SessionId { get; set; }
-        public List<RREvent> SnapshotData { get; set; }
 
-        public Dictionary<string, object> ToDictionary(string apiKey)
+        /// <summary>
+        /// The event as UTF-8 JSON.
+        /// </summary>
+        public Task<byte[]> Json { get; set; }
+
+        public static SnapshotEvent Create(
+            string apiKey,
+            string distinctId,
+            string sessionId,
+            List<RREvent> snapshotData
+        )
+        {
+            var uuid = UuidV7.Generate();
+            var timestamp = UtcTimestamp.Now();
+            return new SnapshotEvent
+            {
+                Uuid = uuid,
+                Json = Task.Run(() =>
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            ToDictionary(
+                                uuid,
+                                timestamp,
+                                apiKey,
+                                distinctId,
+                                sessionId,
+                                snapshotData
+                            )
+                        )
+                    )
+                ),
+            };
+        }
+
+        static Dictionary<string, object> ToDictionary(
+            string uuid,
+            string timestamp,
+            string apiKey,
+            string distinctId,
+            string sessionId,
+            List<RREvent> snapshotData
+        )
         {
             var snapshotDataDicts = new List<Dictionary<string, object>>();
-            foreach (var evt in SnapshotData)
+            foreach (var evt in snapshotData)
             {
                 snapshotDataDicts.Add(evt.ToDictionary());
             }
 
             return new Dictionary<string, object>
             {
-                ["uuid"] = Uuid,
+                ["uuid"] = uuid,
                 ["event"] = "$snapshot",
-                ["distinct_id"] = DistinctId,
-                ["timestamp"] = Timestamp,
+                ["distinct_id"] = distinctId,
+                ["timestamp"] = timestamp,
                 ["api_key"] = apiKey,
                 ["properties"] = new Dictionary<string, object>
                 {
                     ["$snapshot_source"] = "mobile",
-                    ["$session_id"] = SessionId,
-                    ["$window_id"] = SessionId, // Required for session replay
+                    ["$session_id"] = sessionId,
+                    ["$window_id"] = sessionId, // Required for session replay
                     ["$snapshot_data"] = snapshotDataDicts,
                     ["$lib"] = SdkInfo.LibraryName,
                     ["$lib_version"] = SdkInfo.Version,

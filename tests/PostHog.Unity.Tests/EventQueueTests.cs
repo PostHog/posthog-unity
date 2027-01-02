@@ -409,9 +409,9 @@ namespace PostHogUnity.Tests
             var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             var results = new Queue<(bool Success, int StatusCode)>();
             var attempts = new List<List<PostHogEvent>>();
-            IEnumerator SendBatch(BatchPayload payload, Action<bool, int> onComplete)
+            IEnumerator SendBatch(string eventsJson, Action<bool, int> onComplete)
             {
-                attempts.Add(new List<PostHogEvent>(payload.Batch));
+                attempts.Add(ParseEvents(eventsJson));
                 var result = results.Dequeue();
                 onComplete(result.Success, result.StatusCode);
                 yield break;
@@ -433,6 +433,7 @@ namespace PostHogUnity.Tests
                 config.MaxQueueSize = 2;
                 var restarted = new EventQueue(config, reopened, SendBatch, () => now, () => true);
                 Assert.Equal(ids.Skip(1), reopened.GetEventIds());
+                reopened.FlushPendingWrites();
                 Assert.Equal(2, Directory.GetFiles(Path.Combine(path, "queue")).Length);
                 results.Enqueue((true, 200));
                 RunCoroutine(restarted.FlushCoroutine());
@@ -442,7 +443,162 @@ namespace PostHogUnity.Tests
                     attempts.Last().Select(evt => evt.Event)
                 );
                 Assert.Empty(reopened.GetEventIds());
+                reopened.FlushPendingWrites();
                 Assert.Empty(Directory.GetFiles(Path.Combine(path, "queue")));
+            }
+            finally
+            {
+                storage.FlushPendingWrites();
+                Directory.Delete(path, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void FileBackedFlushSendsEventsClearedRightAfterIt()
+        {
+            WithFileBackedQueue(
+                (queue, storage, sent) =>
+                {
+                    queue.Enqueue(Event("before-clear"));
+
+                    var flush = queue.FlushCoroutine();
+                    Assert.True(flush.MoveNext());
+                    queue.Clear();
+                    queue.Enqueue(Event("after-clear"));
+                    RunCoroutine(flush);
+
+                    Assert.Equal(
+                        new[] { "before-clear", "after-clear" },
+                        sent.SelectMany(batch => batch)
+                    );
+                    Assert.Empty(storage.GetEventIds());
+                }
+            );
+        }
+
+        [Fact]
+        public void AFlushYieldsWhileTheFilesAreRead()
+        {
+            WithFileBackedQueue(
+                (queue, storage, sent) =>
+                {
+                    queue.Enqueue(Event("event"));
+                    using var gate = new ManualResetEventSlim();
+                    // Ends by itself, so a flush that waits for it fails this test instead of hanging it.
+                    storage.RunInOrder(() => gate.Wait(TimeSpan.FromSeconds(5)));
+
+                    var flush = queue.FlushCoroutine();
+                    for (var frame = 0; frame < 3; frame++)
+                    {
+                        Assert.True(flush.MoveNext());
+                        Assert.Null(flush.Current);
+                    }
+                    Assert.Empty(sent);
+                    gate.Set();
+                    RunCoroutine(flush);
+
+                    Assert.Equal(new[] { "event" }, Assert.Single(sent));
+                }
+            );
+        }
+
+        [Fact]
+        public void InlineFlushSendsTheFirstBatchBeforeItYields()
+        {
+            WithFileBackedQueue(
+                (queue, storage, sent) =>
+                {
+                    // MaxBatchSize is 10, so this is two batches.
+                    for (var i = 0; i < 12; i++)
+                        queue.Enqueue(Event($"event-{i}"));
+
+                    var flush = queue.FlushCoroutine(prepareInline: true);
+                    RunUntilFirstSend(flush);
+                    Assert.Equal(10, Assert.Single(sent).Length);
+                    RunCoroutine(flush);
+
+                    Assert.Equal(new[] { 10, 2 }, sent.Select(batch => batch.Length));
+                    Assert.Empty(storage.GetEventIds());
+                }
+            );
+        }
+
+        [Fact]
+        public void InlineFlushTakesOverTheBatchAnotherFlushPrepares()
+        {
+            WithFileBackedQueue(
+                (queue, storage, sent) =>
+                {
+                    queue.Enqueue(Event("flushed"));
+                    var flush = queue.FlushCoroutine();
+                    Assert.True(flush.MoveNext());
+                    // Only the flush that started has it now.
+                    queue.Clear();
+
+                    var inline = queue.FlushCoroutine(prepareInline: true);
+                    RunUntilFirstSend(inline);
+                    Assert.Equal(new[] { "flushed" }, Assert.Single(sent));
+
+                    RunCoroutine(flush);
+                    // The first one ended, and didn't let another flush start next to the inline one.
+                    queue.Enqueue(Event("next"));
+                    RunCoroutine(queue.FlushCoroutine());
+                    Assert.Single(sent);
+
+                    RunCoroutine(inline);
+                    Assert.Equal(new[] { "flushed", "next" }, sent.SelectMany(batch => batch));
+                    Assert.Empty(storage.GetEventIds());
+                }
+            );
+        }
+
+        // What a flush yields first, when it doesn't wait for the worker, is the request itself.
+        static void RunUntilFirstSend(IEnumerator flush)
+        {
+            Assert.True(flush.MoveNext());
+            RunCoroutine(Assert.IsAssignableFrom<IEnumerator>(flush.Current));
+        }
+
+        [Fact]
+        public void FileBackedFlushSkipsAndDeletesCorruptEntries()
+        {
+            WithFileBackedQueue(
+                (queue, storage, sent) =>
+                {
+                    storage.SaveEvent("corrupt", "not-json");
+                    queue.Enqueue(Event("valid"));
+
+                    RunCoroutine(queue.FlushCoroutine());
+
+                    Assert.Equal(new[] { "valid" }, Assert.Single(sent));
+                    Assert.Empty(storage.GetEventIds());
+                }
+            );
+        }
+
+        static void WithFileBackedQueue(
+            Action<EventQueue, FileStorageProvider, List<string[]>> test
+        )
+        {
+            var path = Path.Combine(Path.GetTempPath(), $"posthog-queue-{Guid.NewGuid()}");
+            var storage = new FileStorageProvider();
+            storage.Initialize(path);
+            var sent = new List<string[]>();
+            IEnumerator SendBatch(string eventsJson, Action<bool, int> onComplete)
+            {
+                sent.Add(ParseEvents(eventsJson).Select(evt => evt.Event).ToArray());
+                onComplete(true, 200);
+                yield break;
+            }
+
+            try
+            {
+                var config = new PostHogConfig { ApiKey = "test-api-key", MaxBatchSize = 10 };
+                test(
+                    new EventQueue(config, storage, SendBatch, () => DateTime.UtcNow, () => true),
+                    storage,
+                    sent
+                );
             }
             finally
             {
@@ -486,6 +642,26 @@ namespace PostHogUnity.Tests
             return JsonSerializer.SerializeEvent(evt);
         }
 
+        static List<PostHogEvent> ParseEvents(string eventsJson)
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(eventsJson);
+            return json
+                .RootElement.EnumerateArray()
+                .Select(item =>
+                {
+                    var evt = JsonSerializer.DeserializeDictionary(item.GetRawText());
+                    return new PostHogEvent
+                    {
+                        Uuid = (string)evt["uuid"],
+                        Event = (string)evt["event"],
+                        DistinctId = (string)evt["distinct_id"],
+                        Timestamp = (string)evt["timestamp"],
+                        Properties = (Dictionary<string, object>)evt["properties"],
+                    };
+                })
+                .ToList();
+        }
+
         static string ReadUuid(string json)
         {
             return JsonSerializer.DeserializeDictionary(json)["uuid"].ToString();
@@ -526,10 +702,10 @@ namespace PostHogUnity.Tests
             public bool Connected { get; set; } = true;
             public Action<List<PostHogEvent>> OnSend { get; set; }
 
-            IEnumerator SendBatch(BatchPayload payload, Action<bool, int> onComplete)
+            IEnumerator SendBatch(string eventsJson, Action<bool, int> onComplete)
             {
-                Attempts.Add(new List<PostHogEvent>(payload.Batch));
-                OnSend?.Invoke(payload.Batch);
+                Attempts.Add(ParseEvents(eventsJson));
+                OnSend?.Invoke(Attempts.Last());
                 var result = Results.Dequeue();
                 onComplete(result.Success, result.StatusCode);
                 yield break;

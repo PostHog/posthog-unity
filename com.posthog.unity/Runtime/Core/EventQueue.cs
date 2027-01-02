@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace PostHogUnity
@@ -12,13 +13,18 @@ namespace PostHogUnity
     {
         readonly PostHogConfig _config;
         readonly IStorageProvider _storage;
-        readonly Func<BatchPayload, Action<bool, int>, IEnumerator> _sendBatch;
+        readonly Func<string, Action<bool, int>, IEnumerator> _sendBatch;
         readonly Func<DateTime> _utcNow;
         readonly Func<bool> _isConnected;
         readonly object _lock = new();
 
         bool _isRunning;
         bool _isFlushing;
+
+        // The batch a flush is preparing on the worker, null once its request starts. An inline flush takes it
+        // over, and the flush that lost it ends when it sees that _flushId isn't its own.
+        Task<PreparedBatch> _preparing;
+        int _flushId;
         Coroutine _flushTimerCoroutine;
         MonoBehaviour _coroutineRunner;
         DateTime? _pausedUntil;
@@ -45,7 +51,7 @@ namespace PostHogUnity
         internal EventQueue(
             PostHogConfig config,
             IStorageProvider storage,
-            Func<BatchPayload, Action<bool, int>, IEnumerator> sendBatch,
+            Func<string, Action<bool, int>, IEnumerator> sendBatch,
             Func<DateTime> utcNow,
             Func<bool> isConnected
         )
@@ -124,7 +130,9 @@ namespace PostHogUnity
         /// <summary>
         /// Flushes all events in the queue.
         /// </summary>
-        public void Flush()
+        /// <param name="prepareInline">Wait for the first batch to be prepared, so its request starts before the
+        /// coroutine first yields. Use it when the app is about to be suspended or the SDK shut down.</param>
+        public void Flush(bool prepareInline = false)
         {
             if (!_isRunning)
             {
@@ -134,7 +142,7 @@ namespace PostHogUnity
 
             if (_coroutineRunner != null)
             {
-                _coroutineRunner.StartCoroutine(FlushCoroutine());
+                _coroutineRunner.StartCoroutine(FlushCoroutine(prepareInline));
             }
         }
 
@@ -258,24 +266,32 @@ namespace PostHogUnity
             }
         }
 
-        public IEnumerator FlushCoroutine()
+        public IEnumerator FlushCoroutine(bool prepareInline = false)
         {
+            Task<PreparedBatch> takenOver = null;
+            int flushId;
+
             // Prevent concurrent flushes
             lock (_lock)
             {
                 if (_isFlushing)
                 {
-                    PostHogLogger.Debug("Already flushing, skipping");
-                    yield break;
+                    if (!prepareInline || _preparing == null)
+                    {
+                        PostHogLogger.Debug("Already flushing, skipping");
+                        yield break;
+                    }
+                    takenOver = _preparing;
                 }
                 _isFlushing = true;
+                flushId = ++_flushId;
             }
 
             // Known-offline periods do not consume a request or retry state.
             if (!_isConnected())
             {
                 PostHogLogger.Debug("No network connectivity, skipping flush");
-                _isFlushing = false;
+                EndFlush();
                 yield break;
             }
 
@@ -283,7 +299,7 @@ namespace PostHogUnity
             if (_pausedUntil.HasValue && _utcNow() < _pausedUntil.Value)
             {
                 PostHogLogger.Debug($"Queue paused until {_pausedUntil.Value}");
-                _isFlushing = false;
+                EndFlush();
                 yield break;
             }
 
@@ -292,40 +308,38 @@ namespace PostHogUnity
                 // Process all batches
                 while (true)
                 {
-                    var eventIds = _storage.GetEventIds();
-                    if (eventIds.Count == 0)
+                    if (takenOver == null && _storage.GetEventCount() == 0)
                     {
                         break;
                     }
 
-                    // Create batch list without LINQ allocation
-                    int batchSize = Math.Min(eventIds.Count, _adjustedMaxBatchSize);
-                    var candidateIds = new List<string>(batchSize);
-                    for (int i = 0; i < batchSize; i++)
+                    _preparing = takenOver ?? PrepareBatch(NextBatchIds());
+                    takenOver = null;
+                    while (!prepareInline && !_preparing.IsCompleted)
                     {
-                        candidateIds.Add(eventIds[i]);
+                        yield return null;
+                        if (flushId != _flushId)
+                        {
+                            yield break;
+                        }
                     }
-                    var entries = LoadEvents(candidateIds);
+                    var batch = _preparing.GetAwaiter().GetResult();
+                    _preparing = null;
 
+                    DeleteInvalidEvents(batch.Invalid);
+                    var entries = batch.Entries;
                     if (entries.Count == 0)
                     {
                         // Missing or corrupt entries were removed; continue with the next records.
                         continue;
                     }
 
-                    var events = new List<PostHogEvent>(entries.Count);
-                    foreach (var entry in entries)
-                    {
-                        events.Add(entry.Event);
-                    }
+                    PostHogLogger.Debug($"Flushing batch of {entries.Count} events");
 
-                    PostHogLogger.Debug($"Flushing batch of {events.Count} events");
-
-                    var payload = new BatchPayload(_config.ApiKey, events);
                     var success = false;
                     var statusCode = 0;
 
-                    yield return _sendBatch(payload, (result, code) =>
+                    yield return _sendBatch(batch.EventsJson, (result, code) =>
                     {
                         success = result;
                         statusCode = code;
@@ -335,7 +349,9 @@ namespace PostHogUnity
                     {
                         DeleteEntries(entries);
                         ResetRetryState();
-                        PostHogLogger.Debug($"Successfully sent {events.Count} events");
+                        PostHogLogger.Debug($"Successfully sent {entries.Count} events");
+                        // Only the first batch has to start before a suspend.
+                        prepareInline = false;
                         continue;
                     }
 
@@ -375,8 +391,30 @@ namespace PostHogUnity
             }
             finally
             {
-                _isFlushing = false;
+                if (flushId == _flushId)
+                {
+                    EndFlush();
+                }
             }
+        }
+
+        void EndFlush()
+        {
+            _preparing = null;
+            _isFlushing = false;
+        }
+
+        List<string> NextBatchIds()
+        {
+            var eventIds = _storage.GetEventIds();
+            int batchSize = Math.Min(eventIds.Count, _adjustedMaxBatchSize);
+            // Create batch list without LINQ allocation
+            var batchIds = new List<string>(batchSize);
+            for (int i = 0; i < batchSize; i++)
+            {
+                batchIds.Add(eventIds[i]);
+            }
+            return batchIds;
         }
 
         void PauseForRetry(string message)
@@ -404,49 +442,88 @@ namespace PostHogUnity
             }
         }
 
-        List<QueuedEvent> LoadEvents(List<string> eventIds)
+        /// <summary>
+        /// Loads, checks and serializes the events. On the worker for file storage; other storage (PlayerPrefs)
+        /// only works on the main thread, and WebGL has no other thread, so there it is done on return.
+        /// </summary>
+        Task<PreparedBatch> PrepareBatch(List<string> eventIds)
         {
-            var events = new List<QueuedEvent>();
-
-            foreach (var id in eventIds)
+            if (_storage is FileStorageProvider fileStorage)
             {
-                try
-                {
-                    var json = _storage.LoadEvent(id);
-                    if (string.IsNullOrEmpty(json))
-                    {
-                        _storage.DeleteEvent(id);
-                        continue;
-                    }
-
-                    var evt = DeserializeEvent(json);
-                    if (evt != null)
-                    {
-                        events.Add(new QueuedEvent(id, evt));
-                    }
-                    else
-                    {
-                        // Corrupted event, delete it
-                        _storage.DeleteEvent(id);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    PostHogLogger.Error($"Failed to load event {id}", ex);
-                    _storage.DeleteEvent(id);
-                }
+                // Requested before this returns, so a Clear right after Flush doesn't drop them.
+                var loading = fileStorage.LoadEventsAsync(eventIds);
+                return Task.Run(async () => PrepareBatch(eventIds, await loading));
             }
 
-            return events;
+            var jsons = new List<string>(eventIds.Count);
+            foreach (var id in eventIds)
+            {
+                jsons.Add(LoadEvent(id));
+            }
+            return Task.FromResult(PrepareBatch(eventIds, jsons));
         }
 
-        PostHogEvent DeserializeEvent(string json)
+        string LoadEvent(string id)
         {
+            try
+            {
+                return _storage.LoadEvent(id);
+            }
+            catch (Exception ex)
+            {
+                PostHogLogger.Error($"Failed to load event {id}", ex);
+                return null;
+            }
+        }
+
+        static PreparedBatch PrepareBatch(List<string> eventIds, List<string> jsons)
+        {
+            var batch = new PreparedBatch();
+            var events = new List<PostHogEvent>(jsons.Count);
+            for (int i = 0; i < jsons.Count; i++)
+            {
+                var loaded = DeserializeEvent(eventIds[i], jsons[i]);
+                if (loaded.Event == null)
+                {
+                    batch.Invalid.Add(loaded);
+                    continue;
+                }
+                batch.Entries.Add(new QueuedEvent(loaded.StorageId, loaded.Event));
+                events.Add(loaded.Event);
+            }
+            batch.EventsJson = JsonSerializer.SerializeEvents(events);
+            return batch;
+        }
+
+        void DeleteInvalidEvents(List<LoadedEvent> invalid)
+        {
+            foreach (var item in invalid)
+            {
+                if (item.Error != null)
+                {
+                    PostHogLogger.Error("Failed to deserialize event", item.Error);
+                }
+                _storage.DeleteEvent(item.StorageId);
+            }
+        }
+
+        /// <summary>
+        /// May run on a worker thread, so it doesn't log; the caller reports the error.
+        /// </summary>
+        static LoadedEvent DeserializeEvent(string storageId, string json)
+        {
+            if (string.IsNullOrEmpty(json))
+            {
+                return new LoadedEvent(storageId, null, null);
+            }
+
             try
             {
                 var dict = JsonSerializer.DeserializeDictionary(json);
                 if (dict == null)
-                    return null;
+                {
+                    return new LoadedEvent(storageId, null, null);
+                }
 
                 var evt = new PostHogEvent
                 {
@@ -466,14 +543,37 @@ namespace PostHogUnity
                             ? propsDict
                             : new Dictionary<string, object>(),
                 };
-
-                return evt;
+                return new LoadedEvent(storageId, evt, null);
             }
             catch (Exception ex)
             {
-                PostHogLogger.Error("Failed to deserialize event", ex);
-                return null;
+                return new LoadedEvent(storageId, null, ex);
             }
+        }
+
+        sealed class PreparedBatch
+        {
+            public List<QueuedEvent> Entries { get; } = new();
+
+            // Missing or corrupt, to delete from storage.
+            public List<LoadedEvent> Invalid { get; } = new();
+            public string EventsJson { get; set; }
+        }
+
+        readonly struct LoadedEvent
+        {
+            public LoadedEvent(string storageId, PostHogEvent evt, Exception error)
+            {
+                StorageId = storageId;
+                Event = evt;
+                Error = error;
+            }
+
+            public string StorageId { get; }
+
+            // Null when the event is missing or corrupt.
+            public PostHogEvent Event { get; }
+            public Exception Error { get; }
         }
 
         sealed class QueuedEvent

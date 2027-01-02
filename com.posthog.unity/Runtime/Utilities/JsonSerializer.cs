@@ -28,24 +28,33 @@ namespace PostHogUnity
 
         public static string SerializeBatch(BatchPayload payload)
         {
-            var sb = new StringBuilder();
-            sb.Append("{\"api_key\":");
-            AppendEscapedString(payload.ApiKey, sb);
-            sb.Append(",\"sent_at\":");
-            AppendEscapedString(payload.SentAt, sb);
-            sb.Append(",\"batch\":[");
+            return SerializeBatch(payload.ApiKey, payload.SentAt, SerializeEvents(payload.Batch));
+        }
 
-            for (int i = 0; i < payload.Batch.Count; i++)
+        /// <param name="eventsJson">The events, from <see cref="SerializeEvents"/>.</param>
+        public static string SerializeBatch(string apiKey, string sentAt, string eventsJson)
+        {
+            var sb = new StringBuilder(eventsJson.Length + 128);
+            sb.Append("{\"api_key\":");
+            AppendEscapedString(apiKey, sb);
+            sb.Append(",\"sent_at\":");
+            AppendEscapedString(sentAt, sb);
+            sb.Append(",\"batch\":").Append(eventsJson).Append('}');
+            return sb.ToString();
+        }
+
+        public static string SerializeEvents(List<PostHogEvent> events)
+        {
+            var sb = new StringBuilder("[");
+            for (int i = 0; i < events.Count; i++)
             {
                 if (i > 0)
                 {
                     sb.Append(',');
                 }
-                SerializeEventToBuilder(payload.Batch[i], sb);
+                SerializeEventToBuilder(events[i], sb);
             }
-
-            sb.Append("]}");
-            return sb.ToString();
+            return sb.Append(']').ToString();
         }
 
         static void SerializeEventToBuilder(PostHogEvent evt, StringBuilder sb)

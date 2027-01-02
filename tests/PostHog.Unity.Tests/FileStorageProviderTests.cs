@@ -193,6 +193,38 @@ namespace PostHogUnity.Tests
             }
         }
 
+        public class TheLoadEventsAsyncMethod : FileStorageProviderTests
+        {
+            [Fact]
+            public async Task SeesTheFilesAsTheyWereWhenRequested()
+            {
+                _storage.SaveEvent("first", "{\"n\": 1}");
+                _storage.SaveEvent("second", "{\"n\": 2}");
+
+                var loading = _storage.LoadEventsAsync(
+                    new List<string> { "first", "missing", "second" }
+                );
+                _storage.Clear();
+                _storage.SaveEvent("first", "{\"n\": 3}");
+
+                Assert.Equal(new[] { "{\"n\": 1}", null, "{\"n\": 2}" }, await loading);
+                Assert.Equal("{\"n\": 3}", _storage.LoadEvent("first"));
+                Assert.Null(_storage.LoadEvent("second"));
+            }
+
+            [Fact]
+            public void AFailedWriteDoesNotStopTheNextOnes()
+            {
+                _storage.SaveEvent("no-such-folder/event", "{}");
+                _storage.SaveEvent("valid", "{}");
+
+                _storage.FlushPendingWrites();
+
+                Assert.Equal(new[] { "valid" }, _storage.GetEventIds());
+                Assert.Equal("{}", _storage.LoadEvent("valid"));
+            }
+        }
+
         public class TheDeleteEventMethod : FileStorageProviderTests
         {
             [Fact]
@@ -239,6 +271,7 @@ namespace PostHogUnity.Tests
 
                 // Act
                 _storage.DeleteEvent(eventId);
+                _storage.FlushPendingWrites();
 
                 // Assert
                 Assert.False(File.Exists(filePath));
@@ -320,6 +353,7 @@ namespace PostHogUnity.Tests
 
                 // Act
                 _storage.Clear();
+                _storage.FlushPendingWrites();
 
                 // Assert
                 var queuePath = Path.Combine(_testBasePath, "queue");
